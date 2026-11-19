@@ -18,6 +18,7 @@ cualquier texto llegue al modelo o a la respuesta.
 """
 import json
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional
@@ -42,7 +43,6 @@ _ORDER_LABEL = {0: "crítica", 1: "alta", 2: "media", 3: "baja", 4: "informativa
 
 REVIEW_NOTICE = ("Esto es un borrador y necesita revisión humana antes de "
                  "entregarse.")
-REPORTS_REL = "11_Reports/generated"
 RESULTS_QUERY = "resultados escaneo servicios puertos vulnerabilidades hallazgos abierto"
 
 NO_TARGET = ("No hay objetivo de sesión fijado. Fíjalo con la tecla T en el "
@@ -65,6 +65,55 @@ _SALUDO_RESPUESTA = (
 
 def _is_greeting(terms: set) -> bool:
     return bool(terms) and terms <= _SALUDOS
+
+
+# Un modelo pequeño/degenerado puede atascarse repitiendo la misma frase (solo
+# cambia la numeración al principio) hasta agotar el contexto. Se corta la
+# transmisión en vivo en cuanto se detecta la racha, en vez de mostrar decenas
+# de líneas idénticas como si fueran una respuesta real.
+_LOOP_RUN_LEN = 3            # repeticiones consecutivas que cuentan como bucle
+_LOOP_MIN_CHARS = 20         # una línea corta (p. ej. un encabezado) no cuenta
+_LINE_NUM_RE = re.compile(r"^\s*\d+[.)]\s*")
+
+
+class _LoopDetected(Exception):
+    """Señal interna: el modelo entró en una repetición; ``clean_text`` es lo
+    que llevaba escrito antes de que empezara la racha."""
+
+    def __init__(self, clean_text):
+        super().__init__("bucle de repetición detectado")
+        self.clean_text = clean_text
+
+
+def _looping_cutoff(text: str) -> Optional[str]:
+    """``None`` si no hay racha; si no, el texto sin la parte repetida."""
+    lines = text.split("\n")
+    starts = []
+    pos = 0
+    for ln in lines:
+        starts.append(pos)
+        pos += len(ln) + 1
+    idx_nonblank, normalized = [], []
+    for i, ln in enumerate(lines):
+        norm = _LINE_NUM_RE.sub("", ln).strip()
+        if norm:
+            idx_nonblank.append(i)
+            normalized.append(norm)
+    n = len(normalized)
+    if n == 0:
+        return None
+    last = normalized[-1]
+    if len(last) < _LOOP_MIN_CHARS:
+        return None
+    count = 1
+    j = n - 2
+    while j >= 0 and normalized[j] == last:
+        count += 1
+        j -= 1
+    if count < _LOOP_RUN_LEN:
+        return None
+    first_repeat_line = idx_nonblank[j + 1]
+    return text[:starts[first_repeat_line]].rstrip()
 
 
 @dataclass
@@ -241,14 +290,55 @@ class Assistant:
     def _report_dir(self) -> Path:
         return self.framework_root / "11_Reports" / "generated" / (self.slug or "")
 
+    def _latest_run_dir(self) -> Optional[Path]:
+        """``runs/<run_id>`` más reciente ya publicado por ``report_engine.py``.
+
+        El motor (``11_Reports/lib/history.py``) nunca escribe ``findings.json``
+        ni los informes en el plano del directorio del objetivo: cada
+        generación crea su propio ``runs/<run_id>/`` para no sobrescribir el
+        historial, y solo marca ``estado`` distinto de ``ESCRITO`` cuando
+        terminó de escribir. Se ignoran los runs con ``estado: ESCRIBIENDO``
+        (interrumpidos o en curso) y se elige el de ``finished_at`` más alto.
+        """
+        runs = self._report_dir() / "runs"
+        if not runs.is_dir() or runs.is_symlink():
+            return None
+        best, best_key = None, ""
+        try:
+            entries = list(runs.iterdir())
+        except OSError:
+            return None
+        for entry in entries:
+            if entry.is_symlink() or not entry.is_dir() or not entry.name.startswith("run-"):
+                continue
+            meta = entry / "run.json"
+            if not meta.is_file() or meta.is_symlink():
+                continue
+            try:
+                data = json.loads(meta.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(data, dict) or data.get("estado") not in (
+                    "COMPLETADO", "NO_EVALUABLE"):
+                continue
+            finished = data.get("finished_at")
+            if not isinstance(finished, str) or not finished:
+                continue
+            if finished > best_key:
+                best_key, best = finished, entry
+        return best
+
     def _findings_path(self) -> Path:
-        return self._report_dir() / "findings.json"
+        run = self._latest_run_dir()
+        base = run if run is not None else self._report_dir()
+        return base / "findings.json"
 
     def _findings_rel(self) -> str:
-        return "%s/%s/findings.json" % (REPORTS_REL, self.slug)
+        return self._rel(self._findings_path())
 
     def _report_file(self) -> Optional[Path]:
-        d = self._report_dir()
+        run = self._latest_run_dir()
+        d = run if run is not None else self._report_dir()
         for name in ("informe_tecnico.md", "informe_cliente.md"):
             p = d / name
             if p.is_file() and not p.is_symlink():
@@ -312,12 +402,34 @@ class Assistant:
                deterministic_text):
         history = self.conversation.messages() if use_history else []
         msgs = prompts.build_messages(question, chunks, history)
+        buf = []
+
+        def _checked(trozo):
+            if stream_to:
+                stream_to(trozo)
+            buf.append(trozo)
+            cutoff = _looping_cutoff("".join(buf))
+            if cutoff is not None:
+                raise _LoopDetected(cutoff)
+
         try:
             # El flujo (stream_to) es solo para mostrar en pantalla: un secreto
             # partido entre trozos no se puede redactar de forma incremental y
             # no se acumula todo el flujo para no romper la experiencia en vivo.
             # Lo que se devuelve y se guarda sí pasa por la redacción final.
-            text = _redact.redact(self.client.chat(msgs, stream_to=stream_to))
+            text = _redact.redact(self.client.chat(msgs, stream_to=_checked))
+        except _LoopDetected as e:
+            notice = ("El modelo empezó a repetirse y la respuesta se cortó "
+                      "aquí. Si vuelve a pasar, prueba con un modelo más "
+                      "grande (tecla 6 del menú).")
+            clean = _redact.redact(e.clean_text).strip()
+            if not clean:
+                return Answer(deterministic_text, sources=srcs,
+                              used_model=False, notice=notice)
+            if use_history:
+                self.conversation.add("user", question)
+                self.conversation.add("assistant", clean)
+            return Answer(clean, sources=srcs, used_model=True, notice=notice)
         except OllamaError as e:
             return Answer(deterministic_text, sources=srcs, used_model=False,
                           notice=e.user_message)

@@ -49,6 +49,31 @@ class ErrorClient:
         raise OllamaError(self.MESSAGE)
 
 
+class LoopingClient:
+    """Simula un modelo pequeño que degenera repitiendo la misma frase, como
+    qwen2.5-coder:0.5b ante un informe largo."""
+
+    LINE = ("Se proporcionan los informes tecnicos y de cliente de los "
+           "sistemas operativos que se estan utilizando.")
+
+    def __init__(self, repeats=60):
+        self.calls = []
+        self.repeats = repeats
+        self.sent_chunks = 0
+
+    def chat(self, messages, *, stream_to=None, keep_alive="5m"):
+        self.calls.append(messages)
+        parts = ["Aqui va una explicacion breve del informe.\n\n"]
+        parts += ["%d. %s\n\n" % (i, self.LINE) for i in range(1, self.repeats + 1)]
+        full = []
+        for part in parts:
+            if stream_to:
+                stream_to(part)
+            self.sent_chunks += 1
+            full.append(part)
+        return "".join(full)
+
+
 def _write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
@@ -97,6 +122,22 @@ def make_assistant(root, *, client=None, target=TARGET, findings=None,
 
 def all_text(client):
     return "\n".join(m["content"] for call in client.calls for m in call)
+
+
+def write_published_run(fw: Path, *, run_id="run-20240101T000000000000Z-test",
+                        estado="COMPLETADO", finished_at="2024-01-01T00:00:00+00:00",
+                        findings=None, report=None) -> Path:
+    """Escribe un run real tal como lo deja ``11_Reports/report_engine.py``:
+    ``<slug>/runs/<run_id>/{run.json,findings.json,informe_tecnico.md}``, nunca
+    en el plano del directorio del objetivo."""
+    run_dir = fw / "11_Reports" / "generated" / SLUG / "runs" / run_id
+    _write(run_dir / "run.json", json.dumps(
+        {"estado": estado, "finished_at": finished_at}, ensure_ascii=False))
+    if findings is not None:
+        _write(run_dir / "findings.json", json.dumps(findings, ensure_ascii=False))
+    if report is not None:
+        _write(run_dir / "informe_tecnico.md", report)
+    return run_dir
 
 
 class AssistantTests(unittest.TestCase):
@@ -211,6 +252,67 @@ class AssistantTests(unittest.TestCase):
             ans = a.explain_report()
             self.assertFalse(ans.used_model)
             self.assertIn("R", ans.text)
+
+    def test_option2_finds_report_under_real_runs_layout(self):
+        # report_engine.py (11_Reports) nunca escribe en el plano del
+        # directorio del objetivo: siempre en runs/<run_id>/. El asistente
+        # debe encontrar el informe ahi, no solo en el plano antiguo.
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            a, fw = make_assistant(root, client=FakeClient())
+            write_published_run(fw, findings=FINDINGS,
+                                report="# Informe\nResumen tecnico del objetivo.\n")
+            ans = a.explain_report()
+            self.assertTrue(ans.used_model,
+                            "debio encontrar el informe publicado bajo runs/")
+
+    def test_option1_finds_findings_under_real_runs_layout(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            a, fw = make_assistant(root, client=None)
+            write_published_run(fw, findings=FINDINGS)
+            ans = a.understand_results()
+            self.assertIn("El parametro id es inyectable.", ans.text)
+
+    def test_option2_ignores_unpublished_run_in_progress(self):
+        # Un run con estado ESCRIBIENDO (interrumpido o en curso) no cuenta
+        # como informe disponible.
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            a, fw = make_assistant(root, client=FakeClient())
+            write_published_run(fw, estado="ESCRIBIENDO", finished_at="",
+                                findings=FINDINGS,
+                                report="# Informe\nResumen tecnico del objetivo.\n")
+            ans = a.explain_report()
+            self.assertFalse(ans.used_model)
+            self.assertIn("R", ans.text)
+
+    def test_option2_picks_the_most_recently_finished_run(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            a, fw = make_assistant(root, client=FakeClient())
+            write_published_run(fw, run_id="run-old", finished_at="2023-01-01T00:00:00+00:00",
+                                findings=FINDINGS, report="# Informe viejo\n")
+            write_published_run(fw, run_id="run-new", finished_at="2024-06-01T00:00:00+00:00",
+                                findings=FINDINGS, report="# Informe nuevo\n")
+            report = a._report_file()
+            self.assertEqual(report.read_text(encoding="utf-8"), "# Informe nuevo\n")
+
+    def test_option2_cuts_off_a_looping_model_reply(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            client = LoopingClient()
+            a, fw = make_assistant(root, client=client)
+            write_published_run(fw, findings=FINDINGS,
+                                report="# Informe\nResumen tecnico del objetivo.\n")
+            visto = []
+            ans = a.explain_report(stream_to=visto.append)
+            self.assertTrue(ans.used_model)
+            self.assertNotIn(LoopingClient.LINE, ans.text)
+            self.assertIn("se cortó", ans.notice)
+            # No se mostraron en pantalla las 60 repeticiones completas: se
+            # cortó mucho antes.
+            self.assertLess(client.sent_chunks, 60)
 
     def test_option2_stale_findings_says_press_R(self):
         with tempfile.TemporaryDirectory() as d:
