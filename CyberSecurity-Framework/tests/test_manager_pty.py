@@ -1,0 +1,227 @@
+"""Pruebas de terminal (PTY) del gestor: Ctrl+C y descarte de type-ahead.
+
+Solo se ejercita `cyber_framework.sh` en un terminal pseudo (pty) local: nada de
+red, sudo, objetivos ni hojas reales. El único comando externo que se ejecuta es
+un `sleep` sintético dentro de un framework temporal mínimo.
+
+Nota de sincronización: el gestor descarta el *type-ahead* justo después de
+dibujar cada prompt (con `read -n 1` en modo crudo, donde Ctrl+C es un byte más
+y no una señal). Por eso cada envío espera un instante a que ese descarte
+termine; sin esa espera el propio descarte se comería la pulsación.
+"""
+
+import os
+import pty
+import select
+import shutil
+import signal
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+FW = Path(__file__).resolve().parents[1]
+
+# Margen para que el descarte de type-ahead posterior al prompt haya terminado.
+SETTLE = 0.5
+
+
+class PtySession:
+    """Proceso hijo en un pseudo-terminal con lectura por plazo."""
+
+    def __init__(self, argv, cwd):
+        env = dict(os.environ)
+        env['TERM'] = 'xterm'
+        pid, fd = pty.fork()
+        if pid == 0:  # hijo
+            try:
+                os.chdir(str(cwd))
+                os.execvpe(argv[0], argv, env)
+            finally:
+                os._exit(127)
+        self.pid = pid
+        self.fd = fd
+        self.data = b''
+        self._status = None
+
+    # ── lectura ────────────────────────────────────────────
+    def text(self):
+        return self.data.decode('utf-8', 'replace')
+
+    def pump(self, timeout):
+        """Lee lo que llegue durante `timeout` segundos. False si no hubo datos."""
+        deadline = time.monotonic() + timeout
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return False
+            ready, _, _ = select.select([self.fd], [], [], left)
+            if not ready:
+                return False
+            try:
+                chunk = os.read(self.fd, 4096)
+            except OSError:  # EIO al cerrarse el terminal del hijo
+                return False
+            if not chunk:
+                return False
+            self.data += chunk
+            return True
+
+    def wait_for(self, needle, timeout=8.0, start=0):
+        """Espera `needle` en la salida acumulada desde el índice `start`."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if needle in self.data[start:].decode('utf-8', 'replace'):
+                return True
+            self.pump(min(0.2, max(0.0, deadline - time.monotonic())))
+        return needle in self.data[start:].decode('utf-8', 'replace')
+
+    # ── escritura y estado ─────────────────────────────────
+    def send(self, text):
+        os.write(self.fd, text.encode())
+
+    def send_after_prompt(self, text, settle=SETTLE):
+        """Envía tras el descarte de type-ahead que sigue al prompt."""
+        time.sleep(settle)
+        self.send(text)
+
+    def poll(self):
+        if self._status is not None:
+            return self._status
+        pid, status = os.waitpid(self.pid, os.WNOHANG)
+        if pid == 0:
+            return None
+        self._status = status
+        return status
+
+    def wait(self, timeout=8.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            status = self.poll()
+            if status is not None:
+                return status
+            self.pump(0.05)
+        return None
+
+    def exit_code(self, timeout=8.0):
+        status = self.wait(timeout)
+        if status is None:
+            return None
+        return os.waitstatus_to_exitcode(status)
+
+    # ── limpieza ───────────────────────────────────────────
+    def close(self):
+        if self._status is None:
+            try:
+                os.kill(self.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            try:
+                os.waitpid(self.pid, 0)
+            except ChildProcessError:
+                pass
+            self._status = -1
+        try:
+            os.close(self.fd)
+        except OSError:
+            pass
+
+
+class ManagerPtyTests(unittest.TestCase):
+
+    def spawn(self, argv, cwd=FW):
+        session = PtySession(argv, cwd)
+        self.addCleanup(session.close)
+        return session
+
+    # ── Ctrl+C en el menú principal ────────────────────────
+    def test_ctrl_c_main_menu_keeps_process_alive(self):
+        session = self.spawn(['bash', './cyber_framework.sh'])
+        self.assertTrue(session.wait_for('Selecciona un módulo', timeout=20),
+                        session.text()[-2000:])
+        start = len(session.data)
+        session.send_after_prompt('\x03')
+        self.assertTrue(session.wait_for('Selecciona un módulo', start=start),
+                        session.text()[-2000:])
+        self.assertIsNone(session.poll(), 'el gestor murió con Ctrl+C')
+        session.send_after_prompt('Q\n')
+        self.assertEqual(session.exit_code(), 0, session.text()[-2000:])
+
+    # ── Ctrl+C en la lista de scripts de un módulo ─────────
+    def test_ctrl_c_module_list_returns_to_main(self):
+        session = self.spawn(['bash', './cyber_framework.sh'])
+        self.assertTrue(session.wait_for('Selecciona un módulo', timeout=20),
+                        session.text()[-2000:])
+        session.send_after_prompt('00\n')
+        self.assertTrue(session.wait_for('Selecciona un script', timeout=20),
+                        session.text()[-2000:])
+        start = len(session.data)
+        session.send_after_prompt('\x03')
+        self.assertTrue(session.wait_for('Selecciona un módulo', start=start),
+                        session.text()[-2000:])
+        self.assertIsNone(session.poll(), 'el gestor murió con Ctrl+C')
+        session.send_after_prompt('Q\n')
+        self.assertEqual(session.exit_code(), 0, session.text()[-2000:])
+
+    # ── type-ahead tecleado mientras se dibuja el menú ─────
+    def test_typeahead_before_prompt_is_discarded(self):
+        session = self.spawn(['bash', './cyber_framework.sh'])
+        time.sleep(0.15)          # el menú aún se está dibujando
+        session.send('05\n')
+        # Con el descarte, la pulsación se tira; sin él, abre el módulo 05 (que
+        # tiene menú propio, no la lista genérica).
+        self.assertFalse(session.wait_for('EXPLOTACIÓN', timeout=2.0),
+                         'el type-ahead abrió el menú del módulo 05')
+        self.assertNotIn('MÓDULO 05_Exploitation', session.text(),
+                         'el type-ahead abrió el módulo 05')
+        self.assertIsNone(session.poll(), 'el gestor no siguió en el menú')
+        session.send_after_prompt('Q\n')
+        self.assertEqual(session.exit_code(), 0, session.text()[-2000:])
+
+    # ── Ctrl+C durante un comando externo ──────────────────
+    def test_ctrl_c_during_external_command_does_not_kill_manager(self):
+        root = Path(tempfile.mkdtemp(prefix='manager-pty-'))
+        self.addCleanup(shutil.rmtree, root, True)
+        shutil.copy2(FW / 'cyber_framework.sh', root / 'cyber_framework.sh')
+        shutil.copytree(FW / '00_Config' / 'lib', root / '00_Config' / 'lib')
+        scripts = root / '00_Config' / 'scripts'
+        scripts.mkdir(parents=True)
+        lento = scripts / 'lento.sh'
+        lento.write_text('#!/bin/bash\nsleep 5\n')
+        lento.chmod(0o755)
+
+        session = self.spawn(['bash', './cyber_framework.sh'], cwd=root)
+        self.assertTrue(session.wait_for('Selecciona un módulo', timeout=20),
+                        session.text()[-2000:])
+        session.send_after_prompt('00\n')
+        self.assertTrue(session.wait_for('Selecciona un script', timeout=20),
+                        session.text()[-2000:])
+        session.send_after_prompt('1\n')
+        self.assertTrue(session.wait_for('Ejecutando', timeout=20),
+                        session.text()[-2000:])
+        start = len(session.data)
+        session.send('\x03')      # el hijo está ejecutándose: no hay descarte
+        self.assertTrue(session.wait_for('Selecciona un script', start=start),
+                        session.text()[-2000:])
+        self.assertIsNone(session.poll(), 'el gestor murió con Ctrl+C')
+        session.send_after_prompt('0\n')
+        self.assertTrue(session.wait_for('Selecciona un módulo', start=start),
+                        session.text()[-2000:])
+        session.send_after_prompt('Q\n')
+        self.assertEqual(session.exit_code(), 0, session.text()[-2000:])
+
+    # ── ui_pause no se salta con una tecla previa ──────────
+    def test_ui_pause_ignores_early_key(self):
+        lib = FW / '00_Config' / 'lib' / 'prompt.bash'
+        session = self.spawn(
+            ['bash', '-c', f'source "{lib}" || exit 91; sleep 0.2; ui_pause'],
+            cwd=FW / '00_Config')
+        session.send('x')
+        time.sleep(1.0)
+        self.assertIsNone(session.poll(), 'la tecla previa saltó la pausa')
+        session.send('\n')
+        self.assertEqual(session.exit_code(), 0, session.text()[-2000:])
+
+
+if __name__ == '__main__':
+    unittest.main()

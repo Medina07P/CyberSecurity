@@ -114,12 +114,27 @@ show_module_status() {
 # ─── Utilidades ────────────────────────────────────────────
 
 pause() {
+    if [[ ${UI_READY:-0} == 1 ]]; then
+        # Tras Ctrl+C en un comando externo la pausa no debe exigir otro Enter:
+        # la lista se redibuja sola. Los llamadores no comprueban su código.
+        if ui_interrupted; then
+            ui_reset_interrupt
+            return 0
+        fi
+        ui_pause
+        ui_reset_interrupt
+        return 0
+    fi
     echo -e "\n${YELLOW}Presiona Enter para continuar...${NC}"
     IFS= read -r _ || return 0
 }
 
 # Confirmación explícita. Devuelve 1 si dice que no o si se cierra la entrada.
 ask_confirm() {
+    if [[ ${UI_READY:-0} == 1 ]]; then
+        ui_confirm "$1"
+        return $?
+    fi
     local question="$1" answer
     echo -ne "${WHITE}${question} (s/N): ${NC}"
     IFS= read -r answer || return 1
@@ -461,11 +476,24 @@ run_module_scripts() {
         echo -e "  ${GREEN}0.${NC} ${YELLOW}Volver al menú principal${NC}"
         echo -e "  ${GREEN}R.${NC} ${YELLOW}Recargar la lista de scripts${NC}"
         echo ""
+
+        # Descarta lo tecleado mientras se dibujaba la lista.
+        [[ ${UI_READY:-0} == 1 ]] && ui_flush_typeahead
         echo -ne "${BOLD}${WHITE}➜ Selecciona un script [0-${#scripts[@]}, R]: ${NC}"
 
-        if ! IFS= read -r choice; then
+        # Bash solo interrumpe `read` con un SIGINT atrapado en modo POSIX
+        # (documentado desde Bash 4.2): así Ctrl+C devuelve 128+2 en vez de
+        # seguir esperando. El modo se activa solo durante esta lectura.
+        set -o posix
+        IFS= read -r choice
+        local rc_read=$?
+        set +o posix
+        if (( rc_read > 128 )); then
+            # Ctrl+C: se cancela la selección y la lista se redibuja.
+            ui_reset_interrupt
             return
         fi
+        (( rc_read != 0 )) && return
 
         if [[ "$choice" == "0" ]]; then
             return
@@ -1169,11 +1197,26 @@ dependencies_menu() {
 # ─── Bucle Principal ─────────────────────────────────────────
 
 main() {
-    local choice
+    local choice rc_read
+    [[ ${UI_READY:-0} == 1 ]] && ui_install_int_trap
     while true; do
+        ui_reset_interrupt
         main_menu
 
-        if ! IFS= read -r choice; then
+        # Descarta lo tecleado mientras se dibujaba el menú.
+        [[ ${UI_READY:-0} == 1 ]] && ui_flush_typeahead
+        # Modo POSIX solo durante la lectura: es lo que hace que un SIGINT
+        # atrapado corte `read` con 128+2 (ver run_module_scripts).
+        set -o posix
+        IFS= read -r choice
+        rc_read=$?
+        set +o posix
+        if (( rc_read > 128 )); then
+            # Ctrl+C: se cancela la selección y el menú se redibuja.
+            ui_reset_interrupt
+            continue
+        fi
+        if (( rc_read != 0 )); then
             echo ""
             echo -e "${GREEN}Entrada cerrada. ¡Hasta luego!${NC}"
             exit 0
