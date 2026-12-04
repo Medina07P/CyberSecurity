@@ -177,7 +177,8 @@ change_target() {
     local -a lista=()
     mapfile -t lista < <(targets_from_config)
 
-    local nuevo="" sel="" entry="" i=1
+    local nuevo="" sel="" entry="" i=1 rc_read=0 posix_prev=0
+    local prompt='Elige un número, o pulsa Enter para escribirlo (! para cancelar): '
     if [[ ${#lista[@]} -gt 0 ]]; then
         echo -e "${YELLOW}Objetivos de 00_Config/targets.txt:${NC}"
         echo ""
@@ -188,31 +189,90 @@ change_target() {
         echo ""
         echo -e "  ${GREEN}0${NC}) Escribir otro objetivo"
         echo ""
-        echo -ne "${BOLD}Elige un número, o pulsa Enter para escribirlo: ${NC}"
-        IFS= read -r sel || return 0
 
-        if [[ "$sel" =~ ^[0-9]+$ ]] && (( sel >= 1 && sel <= ${#lista[@]} )); then
-            entry="${lista[$((sel - 1))]}"
-            if session_set_target "${entry%%|*}"; then
-                echo -e "\n${GREEN}✔ Objetivo guardado: ${entry%%|*}${NC}"
+        # Selección con reintentos: ! cancela, vacío escribe otro objetivo,
+        # número fuera de rango repregunta (no cae en «nuevo objetivo»).
+        while :; do
+            if [[ ${UI_READY:-0} == 1 ]]; then
+                rc_read=0
+                ui_ask sel "$prompt" || rc_read=$?
+                if (( rc_read == 130 )); then
+                    ui_reset_interrupt
+                    return 0
+                fi
+                if (( rc_read != 0 )); then
+                    return 0   # EOF
+                fi
+            else
+                echo -ne "${BOLD}${prompt}${NC}"
+                IFS= read -r sel || return 0
             fi
-            pause
-            return 0
-        fi
+
+            if [[ "$sel" == '!' ]]; then
+                return 0
+            fi
+
+            if [[ -z "$sel" ]]; then
+                break
+            fi
+
+            if [[ "$sel" =~ ^[0-9]+$ ]]; then
+                if (( sel >= 1 && sel <= ${#lista[@]} )); then
+                    entry="${lista[$((sel - 1))]}"
+                    if session_set_target "${entry%%|*}"; then
+                        echo -e "\n${GREEN}✔ Objetivo guardado: ${entry%%|*}${NC}"
+                    fi
+                    pause
+                    return 0
+                fi
+                if (( sel == 0 )); then
+                    break
+                fi
+                echo -e "${RED}✖ Opción fuera de rango${NC}"
+                continue
+            fi
+
+            echo -e "${RED}✖ Opción inválida${NC}"
+        done
     else
         echo -e "${DIM}No hay objetivos en targets.txt.${NC}"
         echo ""
     fi
 
-    printf 'Nuevo objetivo (IP o dominio): '
-    IFS= read -r nuevo || return 0
-    if session_set_target "$nuevo"; then
-        echo -e "\n${GREEN}✔ Objetivo guardado: $nuevo${NC}"
-    else
+    # Nuevo objetivo validado en bucle hasta que session_set_target funcione o !.
+    while :; do
+        printf 'Nuevo objetivo (IP o dominio): '
+        # Descarta lo tecleado antes de tiempo.
+        [[ ${UI_READY:-0} == 1 ]] && ui_flush_typeahead
+        # Bash solo interrumpe `read` con un SIGINT atrapado en modo POSIX
+        # (documentado desde Bash 4.2); se activa solo durante la lectura y se
+        # restaura el estado previo.
+        posix_prev=0
+        [[ -o posix ]] && posix_prev=1
+        set -o posix
+        IFS= read -r nuevo
+        rc_read=$?
+        (( posix_prev )) || set +o posix
+        if (( rc_read > 128 )); then
+            ui_reset_interrupt
+            return 0
+        fi
+        if (( rc_read != 0 )); then
+            return 0   # EOF
+        fi
+
+        if [[ "$nuevo" == '!' ]]; then
+            return 0
+        fi
+
+        if session_set_target "$nuevo"; then
+            echo -e "\n${GREEN}✔ Objetivo guardado: $nuevo${NC}"
+            pause
+            return 0
+        fi
         echo -e "\n${RED}✖ No es una IP ni un dominio válido: '$nuevo'${NC}"
         echo -e "${DIM}   Sin espacios ni símbolos. Ejemplos: 192.168.1.10, example.com${NC}"
-    fi
-    pause
+    done
 }
 
 # ─── FUNCIÓN PARA EJECUTAR SCRIPTS ─────────────────────────
