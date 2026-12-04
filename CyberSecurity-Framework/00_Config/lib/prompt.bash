@@ -302,3 +302,75 @@ prompt_for_slots() {
     printf '%s\n' "${out[@]}"
     return 0
 }
+
+# ─── Capa de entrada ───────────────────────────────────────
+
+# Instala el trap de INT: la interrupción se anota en una bandera y la lectura
+# en curso devuelve 130; ninguna función aborta el proceso por su cuenta.
+ui_install_int_trap() {
+    UI_INTERRUPTED=0
+    trap 'UI_INTERRUPTED=1; printf "\n" >&2; [[ -t 0 ]] && stty echo 2>/dev/null' INT
+}
+
+ui_reset_interrupt() {
+    UI_INTERRUPTED=0
+}
+
+# 0 si hubo interrupción pendiente; 1 si no.
+ui_interrupted() {
+    [[ -n "${UI_INTERRUPTED:-}" && "${UI_INTERRUPTED:-0}" != 0 ]]
+}
+
+# Descarta lo tecleado antes de tiempo. Sin terminal no hay nada que tirar.
+ui_flush_typeahead() {
+    [[ -t 0 ]] || return 0
+    while IFS= read -r -t 0.01 -n 1 _; do :; done
+    return 0
+}
+
+# ui_read_line <var> [--secret] [--no-flush]
+#   --secret    no muestra lo tecleado y cierra la línea en stderr
+#   --no-flush  interno de ui_ask: el descarte ya se hizo antes del prompt
+#   return: 0 línea leída | 1 EOF | 130 interrumpido
+ui_read_line() {
+    local var="$1" secret=0 rc=0
+    [[ ${2:-} == --secret ]] && secret=1
+    [[ ${3:-} == --no-flush ]] || ui_flush_typeahead
+    if (( secret )); then
+        IFS= read -rs "$var"
+        rc=$?
+        printf '\n' >&2
+    else
+        IFS= read -r "$var"
+        rc=$?
+    fi
+    [[ $rc -gt 128 ]] && return 130
+    return "$rc"
+}
+
+# ui_ask <var> <prompt> [--secret]: descarta, pregunta por stderr y lee.
+ui_ask() {
+    ui_flush_typeahead
+    printf '%s' "$2" >&2
+    ui_read_line "$1" "${3:-}" --no-flush
+}
+
+# ui_pause [texto]: espera un Enter; sin entrada devuelve 1.
+ui_pause() {
+    ui_ask _ "${1:-Presiona Enter para continuar...} "
+}
+
+# ui_confirm <pregunta> [--defecto-no]: 0 sí | 1 no/EOF | 130 interrupción.
+ui_confirm() {
+    local answer rc=0
+    ui_ask answer "$1 (s/N): "
+    rc=$?
+    (( rc == 130 )) && return 130
+    (( rc != 0 )) && return 1
+    case "$answer" in
+        s|S|si|Si|SI|sí|Sí) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+UI_READY=1
