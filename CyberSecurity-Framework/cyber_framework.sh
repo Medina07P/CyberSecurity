@@ -324,7 +324,179 @@ PY
                 echo 'Burp: argumentos omitidos (apertura/estado/parada; sin URL publicada).'
             fi
             ;;
-        *) echo -e "${DIM}Argumentos: $*${NC}" ;;
+        *)
+            local leaf='' slots='' slot_line slot_name slot_type slot_up
+            local -a slot_names=() slot_types=() out=() args=()
+            local nslots=0 i=0 total=0 hidden=0 url_mode=0 positional=1 emit_nv=0
+            local arg='' emit='' arg_name='' arg_up='' name_match='' padded=''
+            local rest='' head='' query='' frag='' userinfo=''
+            local pair='' pname='' pair_up='' newquery=''
+            # Huecos de la hoja; si no se pueden leer, sigue sin info (nunca error).
+            if [[ -r "$script_path" ]]; then
+                leaf="$script_path"
+            elif [[ -n "${FRAMEWORK_DIR:-}" && -e "${FRAMEWORK_DIR%/}/$script_path" ]]; then
+                leaf="${FRAMEWORK_DIR%/}/$script_path"
+            fi
+            if command -v params_slots >/dev/null 2>&1; then
+                slots=$(params_slots "${leaf:-$script_path}" 2>/dev/null) || slots=''
+            fi
+            if [[ -n "$slots" ]]; then
+                while IFS= read -r slot_line; do
+                    [[ -n "$slot_line" ]] || continue
+                    slot_name=${slot_line#*|}
+                    slot_name=${slot_name%%|*}
+                    slot_type=${slot_line##*|}
+                    slot_names+=("$slot_name")
+                    slot_types+=("${slot_type^^}")
+                done <<< "$slots"
+            fi
+            nslots=${#slot_names[@]}
+            total=$#
+            args=("$@")
+            # Mapeo por posición solo si el primer argumento no empieza por '-'.
+            [[ ${1:-} == -* ]] && positional=0
+            i=0
+            while (( i < total )); do
+                arg=${args[i]}
+                emit=$arg
+                hidden=0
+                emit_nv=0
+                url_mode=0
+                slot_name=''
+                slot_type=''
+                if (( positional && i < nslots )); then
+                    slot_name=${slot_names[i]}
+                    slot_type=${slot_types[i]}
+                fi
+                [[ $slot_type == URL ]] && url_mode=1
+                # Hueco sensible (tipo CONTRASENA o nombre sensible).
+                slot_up=${slot_name^^}
+                padded="_${slot_up}_"
+                if [[ $slot_type == CONTRASENA ]]; then
+                    hidden=1
+                else
+                    case "$padded" in
+                        *_PASS_*|*_PASSWORD_*|*_PASSWD_*|*_CONTRASENA_*|*_CONTRASEÑA_*|*_CLAVE_*|*_TOKEN_*|*_SECRET_*)
+                            hidden=1 ;;
+                    esac
+                    case "$slot_up" in
+                        *API_KEY*|*API_TOKEN*|*APIKEY*) hidden=1 ;;
+                    esac
+                fi
+                # Valor que además contiene palabra de contraseña: se oculta.
+                if [[ $arg != *://* ]]; then
+                    case "${arg^^}" in
+                        *PASSWORD*|*PASSWD*|*PASS*|*CONTRASENA*|*CONTRASEÑA*) hidden=1 ;;
+                    esac
+                fi
+                # Bandera sensible con =valor (--password=x, token=x, KEY=x…).
+                if [[ $arg == *=* ]]; then
+                    arg_name=${arg%%=*}
+                    name_match=${arg_name#-}
+                    name_match=${name_match#-}
+                    arg_up=${name_match^^}
+                    case "$arg_up" in
+                        TOKEN|PASSWORD|PASSWD|KEY|SECRET|APIKEY|API_KEY)
+                            emit="$arg_name=[oculto]"
+                            hidden=1
+                            emit_nv=1
+                            ;;
+                    esac
+                    case "${arg_name^^}" in
+                        --PASSWORD|--PASSWD|--PASS|--TOKEN|--SECRET|--API-KEY|--APIKEY)
+                            emit="$arg_name=[oculto]"
+                            hidden=1
+                            emit_nv=1
+                            ;;
+                    esac
+                fi
+                # Bandera sensible sin =valor: el valor que sigue se oculta.
+                case "${arg^^}" in
+                    --PASSWORD|--PASSWD|--PASS|--TOKEN|--SECRET|--API-KEY|--APIKEY)
+                        out+=("$arg")
+                        if (( i + 1 < total )) && [[ ${args[i+1]} != -* ]]; then
+                            out+=("[oculto]")
+                            i=$((i + 2))
+                        else
+                            i=$((i + 1))
+                        fi
+                        continue
+                        ;;
+                esac
+                if (( hidden )); then
+                    (( emit_nv )) || emit='[oculto]'
+                elif (( url_mode )) || [[ $arg == *://* ]]; then
+                    # URL: userinfo con contraseña + valores de query sensibles.
+                    rest=$arg
+                    frag=''
+                    if [[ $rest == *\#* ]]; then
+                        frag=${rest#*\#}
+                        rest=${rest%%\#*}
+                        frag="#$frag"
+                    fi
+                    head=$rest
+                    query=''
+                    local has_query=0
+                    if [[ $rest == *\?* ]]; then
+                        query=${rest#*\?}
+                        head=${rest%%\?*}
+                        has_query=1
+                    fi
+                    # userinfo: scheme://usuario:contraseña@host → contraseña oculta.
+                    if [[ $head == *://* ]]; then
+                        local scheme=${head%%://*}
+                        local after=${head#*://}
+                        local hostrest=${after%%/*}
+                        local hostpath=${after#"$hostrest"}
+                        if [[ $hostrest == *@* ]]; then
+                            userinfo=${hostrest%@*}
+                            local hostright=${hostrest#*@}
+                            if [[ $userinfo == *:* ]]; then
+                                userinfo="${userinfo%%:*}:[oculto]"
+                            fi
+                            head="$scheme://$userinfo@$hostright$hostpath"
+                        fi
+                    fi
+                    # query: nombres sensibles → valor [oculto], conservar nombre.
+                    if [[ $has_query == 1 ]]; then
+                        newquery=''
+                        local first_pair=1
+                        local q=$query
+                        while :; do
+                            if [[ $q == *\&* ]]; then
+                                pair=${q%%\&*}
+                                q=${q#*\&}
+                            else
+                                pair=$q
+                                q=''
+                            fi
+                            pname=${pair%%=*}
+                            pair_up=${pname^^}
+                            case "$pair_up" in
+                                TOKEN|PASSWORD|PASSWD|KEY|SECRET|APIKEY|API_KEY)
+                                    if [[ $pair == *=* ]]; then
+                                        pair="$pname=[oculto]"
+                                    fi ;;
+                            esac
+                            if (( first_pair )); then
+                                newquery=$pair
+                                first_pair=0
+                            else
+                                newquery+="&$pair"
+                            fi
+                            [[ -n $q ]] || break
+                        done
+                        query=$newquery
+                        emit="$head?$query$frag"
+                    else
+                        emit="$head$frag"
+                    fi
+                fi
+                out+=("$emit")
+                i=$((i + 1))
+            done
+            printf '%s\n' "${DIM:-}Argumentos: ${out[*]}${NC:-}"
+            ;;
     esac
 }
 
