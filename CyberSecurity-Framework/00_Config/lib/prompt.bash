@@ -333,17 +333,24 @@ ui_flush_typeahead() {
 #   --no-flush  interno de ui_ask: el descarte ya se hizo antes del prompt
 #   return: 0 línea leída | 1 EOF | 130 interrumpido
 ui_read_line() {
-    local var="$1" secret=0 rc=0
+    local var="$1" secret=0 rc=0 posix_prev=0
     [[ ${2:-} == --secret ]] && secret=1
     [[ ${3:-} == --no-flush ]] || ui_flush_typeahead
+    # Bash solo interrumpe `read` con un SIGINT atrapado en modo POSIX
+    # (documentado desde Bash 4.2): así Ctrl+C devuelve 128+2 en vez de
+    # seguir esperando. Se activa solo durante la lectura y se restaura el
+    # estado previo para no cambiar el modo del resto del gestor.
+    [[ -o posix ]] && posix_prev=1
+    set -o posix
     if (( secret )); then
         IFS= read -rs "$var"
         rc=$?
-        printf '\n' >&2
     else
         IFS= read -r "$var"
         rc=$?
     fi
+    (( posix_prev )) || set +o posix
+    (( secret )) && printf '\n' >&2
     [[ $rc -gt 128 ]] && return 130
     return "$rc"
 }

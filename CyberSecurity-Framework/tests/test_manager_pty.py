@@ -222,6 +222,24 @@ class ManagerPtyTests(unittest.TestCase):
         session.send('\n')
         self.assertEqual(session.exit_code(), 0, session.text()[-2000:])
 
+    # ── Ctrl+C en ui_pause devuelve 130 sin matar el shell ─
+    def test_ctrl_c_during_ui_pause_returns_130(self):
+        lib = FW / '00_Config' / 'lib' / 'prompt.bash'
+        session = self.spawn(
+            ['bash', '-c',
+             f'source "{lib}" || exit 91; ui_install_int_trap; ui_pause; '
+             'printf "RC=%s\\n" "$?"'],
+            cwd=FW / '00_Config')
+        self.assertTrue(session.wait_for('Presiona Enter', timeout=10),
+                        session.text()[-2000:])
+        session.send_after_prompt('\x03')
+        status = session.wait(timeout=10)
+        self.assertIsNotNone(status, session.text()[-2000:])
+        self.assertFalse(os.WIFSIGNALED(status),
+                         'el shell murió por señal: ' + session.text()[-2000:])
+        self.assertEqual(session.exit_code(), 0, session.text()[-2000:])
+        self.assertIn('RC=130', session.text(), session.text()[-2000:])
+
 
 if __name__ == '__main__':
     unittest.main()
