@@ -91,6 +91,23 @@ class ManagerSlotsTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout, '1.1.1.1\n\n80\n', r.stdout)
 
+    def test_empty_required_reprompts(self):
+        r = self.run_slots('Uso: ./x.sh <PUERTO>', '\n\n80\n')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout, '80\n', r.stdout)
+        self.assertEqual(r.stderr.count('Hace falta un valor'), 2, r.stderr)
+
+    def test_domain_rejects_bad_labels(self):
+        r = self.run_slots('Uso: ./x.sh <DOMINIO>', 'a..b\nexample.com\n')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout, 'example.com\n', r.stdout)
+        self.assertEqual(r.stderr.count('Valor no admitido'), 1, r.stderr)
+
+    def test_url_requires_http_scheme(self):
+        r = self.run_slots('Uso: ./x.sh <URL>', 'example.com\nhttps://example.com/x\n')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout, 'https://example.com/x\n', r.stdout)
+
     def test_interrupt_propagates_130(self):
         r = self.run_slots('Uso: ./x.sh <TEXTO>', 'hola\n',
                            stub='ui_read_line() { return 130; }\n')

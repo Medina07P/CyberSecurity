@@ -90,6 +90,22 @@ _prompt_type_ok() {
                 (( part >= 1 && part <= 65535 )) || return 1
             done
             ;;
+        DOMINIO)
+            # Cada etiqueta separada por '.' encaja en el patrón; ninguna vacía.
+            local rest="$v"
+            while [[ "$rest" == *.* ]]; do
+                part=${rest%%.*}
+                rest=${rest#*.}
+                [[ -n "$part" ]] || return 1
+                [[ "$part" =~ ^[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?$ ]] || return 1
+            done
+            [[ -n "$rest" ]] || return 1
+            [[ "$rest" =~ ^[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?$ ]] || return 1
+            ;;
+        URL)
+            # Esquema http:// o https:// y ningún espacio en blanco.
+            [[ "$v" =~ ^https?://[^[:space:]]+$ ]] || return 1
+            ;;
     esac
     return 0
 }
@@ -176,8 +192,8 @@ _prompt_stable_tool() {
 
 # prompt_for_slots <script> <ruta-relativa>
 #   stdout: valores, uno por línea
-#   return: 0 ok | 1 cancelado por el usuario (! o vacío obligatorio cancelado)
-#   | 2 fin de entrada | 130 interrumpido. Sin límite de intentos.
+#   return: 0 ok | 1 cancelado por el usuario (!) | 2 fin de entrada
+#   | 130 interrumpido. Sin límite de intentos; un obligatorio vacío repregunta.
 prompt_for_slots() {
     local script="$1" rel="$2"
     local mode usage example target def value prompt read_rc
@@ -344,19 +360,15 @@ prompt_for_slots() {
 
             [[ -z "$value" ]] && value="$def"
 
-            # Vacío obligatorio (sin defecto) cancela; el opcional conserva posición.
+            msg=""
             if [[ -z "$value" ]]; then
+                # Vacío obligatorio sin defecto: vuelve a preguntar; solo `!` cancela.
                 if [[ "$kind" == "opcional" ]]; then
                     value=""
                     break
                 fi
-                printf '  ✖ Hace falta un valor.\n' >&2
-                printf 'Cancelado.\n' >&2
-                return 1
-            fi
-
-            msg=""
-            if (( literal )); then
+                msg='  ✖ Hace falta un valor.'
+            elif (( literal )); then
                 # No vacío (ya comprobado) y sin caracteres de control.
                 if [[ "$value" =~ [[:cntrl:]] ]]; then
                     msg="  ✖ Valor no admitido para $name."
