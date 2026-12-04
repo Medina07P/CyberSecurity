@@ -110,9 +110,10 @@ evidence_safe_leaf() {
 evidence_execute_script() {
     local path=$1 arg status network=0 package=0 scan_profile=none traffic=0 web=0
     local -a EVIDENCE_ARGS=() clean=()
-    evidence_safe_leaf "$path" || return 2
+    UI_LAST_SCRIPT=$1
+    evidence_safe_leaf "$path" || { UI_LAST_RC=2; UI_LAST_STATUS=fail; return 2; }
     if [[ ${3:-} = --prepared ]]; then EVIDENCE_ARGS=("${@:4}")
-    else evidence_prepare "$path" || return 0; fi
+    else evidence_prepare "$path" || { UI_LAST_RC=0; UI_LAST_STATUS=cancel; return 0; }; fi
     # Even prepared calls must confirm. Strip pre-existing authorization and only
     # add it after confirmation; CLI remains responsible for validating syntax.
     if [[ $path != 10_Evidence/evidence_manager.sh ]]; then
@@ -136,7 +137,7 @@ evidence_execute_script() {
             # Do not echo user strings (URLs may contain credentials).
             case $scan_profile in basic|full|none) ;; *) scan_profile=invalid ;; esac
             printf 'Red seleccionada: web=%d tráfico=%d; perfil escaneo=%s. Tráfico: 1–300 s, 1–10000 paquetes; full incluye NSE.\n' "$web" "$traffic" "$scan_profile" >&2
-            ask_confirm '¿Autorizas las acciones de red seleccionadas y sus límites?' >&2 || return 0
+            ask_confirm '¿Autorizas las acciones de red seleccionadas y sus límites?' >&2 || { UI_LAST_RC=0; UI_LAST_STATUS=cancel; return 0; }
             EVIDENCE_ARGS+=(--authorize-network)
         fi
     else
@@ -144,14 +145,16 @@ evidence_execute_script() {
             case $arg in --package|--package=*) package=1 ;; esac
         done
         if (( package )); then
-            ask_confirm '¿Confirmas exportar evidencia que puede incluir credenciales, confidencial y SIN CIFRAR?' >&2 || return 0
+            ask_confirm '¿Confirmas exportar evidencia que puede incluir credenciales, confidencial y SIN CIFRAR?' >&2 || { UI_LAST_RC=0; UI_LAST_STATUS=cancel; return 0; }
         fi
     fi
-    evidence_safe_leaf "$path" || return 2
+    evidence_safe_leaf "$path" || { UI_LAST_RC=2; UI_LAST_STATUS=fail; return 2; }
     printf 'Acción de evidencia: %s (argumentos privados).\n' "${path##*/}" >&2
     bash "$FRAMEWORK_DIR/$path" "${EVIDENCE_ARGS[@]}"
     status=$?
     (( status == 0 )) || printf 'Acción no completada; rc=%d. Consulte diagnósticos privados.\n' "$status" >&2
+    UI_LAST_RC=$status
+    if (( status == 0 )); then UI_LAST_STATUS=ok; else UI_LAST_STATUS=fail; fi
     return "$status"
 }
 

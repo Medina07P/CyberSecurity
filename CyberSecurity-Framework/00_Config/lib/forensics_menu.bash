@@ -122,23 +122,26 @@ forensics_execute_script() {
     local path=$1 mode=${3:-} status
     local -a FORENSICS_ARGS=()
     local entry allowed=0
+    UI_LAST_SCRIPT=$1
     while IFS= read -r entry; do
         [[ $path != "08_Forensics/$entry" ]] || allowed=1
     done < <(forensics_all_entries)
-    (( allowed )) || return 2
+    (( allowed )) || { UI_LAST_RC=2; UI_LAST_STATUS=fail; return 2; }
     if [[ $mode = --prepared ]]; then FORENSICS_ARGS=("${@:4}")
-    else forensics_prepare "$path" || return 0; fi
+    else forensics_prepare "$path" || { UI_LAST_RC=0; UI_LAST_STATUS=cancel; return 0; }; fi
     # Keep dangerous.txt protections even for original-list and prepared calls.
     # A pure availability check is the only exemption; leaf confirmations remain.
     if ! { [[ $path = 08_Forensics/requirements.sh && ${#FORENSICS_ARGS[@]} = 1 && ${FORENSICS_ARGS[0]} = --check ]]; }; then
         if params_is_dangerous "$path"; then
-            ask_confirm '¿Confirmas el uso local sensible y autorizado de esta acción forense?' >&2 || return 0
+            ask_confirm '¿Confirmas el uso local sensible y autorizado de esta acción forense?' >&2 || { UI_LAST_RC=0; UI_LAST_STATUS=cancel; return 0; }
         fi
     fi
     printf 'Acción forense: %s (argumentos privados).\n' "${path##*/}" >&2
     bash "$FRAMEWORK_DIR/$path" "${FORENSICS_ARGS[@]}"
     status=$?
     (( status == 0 )) || printf 'Acción no completada; rc=%d. Consulte metadata y diagnósticos privados.\n' "$status" >&2
+    UI_LAST_RC=$status
+    if (( status == 0 )); then UI_LAST_STATUS=ok; else UI_LAST_STATUS=fail; fi
     return "$status"
 }
 

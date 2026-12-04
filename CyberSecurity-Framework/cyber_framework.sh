@@ -311,7 +311,10 @@ execute_script() {
     case "$script_path" in
         "00_Config/scripts/api_keys.py"|"$FRAMEWORK_DIR/00_Config/scripts/api_keys.py")
             (cd "$FRAMEWORK_DIR" && keys_menu "módulo de configuración")
-            return $?
+            rc=$?
+            UI_LAST_RC=$rc
+            if [[ $rc -eq 0 ]]; then UI_LAST_STATUS=ok; else UI_LAST_STATUS=fail; fi
+            return "$rc"
             ;;
     esac
 
@@ -771,11 +774,24 @@ module_labs() {
 # la opción 99. Se mantiene auto_recon.sh por alcance, no por limitación.
 run_recon_phase() {
     local script="02_Recon/scripts/auto_recon.sh"
+    local rc=0
     if [[ ! -f "$script" ]]; then
         echo -e "${YELLOW}⚠  No se encontró $script; se salta la fase.${NC}"
+        UI_LAST_STATUS=skip
+        UI_LAST_RC=0
         return 1
     fi
     execute_script "$script" "02_Recon"
+    rc=$?
+    UI_LAST_RC=$rc
+    # Fija el estado según el rc de execute_script sin pisar cancel/eof/interrupt.
+    case "${UI_LAST_STATUS-}" in
+        cancel|eof|interrupt) ;;
+        *)
+            if [[ $rc -eq 0 ]]; then UI_LAST_STATUS=ok; else UI_LAST_STATUS=fail; fi
+            ;;
+    esac
+    return "$rc"
 }
 
 full_workflow() {
@@ -789,7 +805,7 @@ full_workflow() {
         echo -e "${RED}✖ No hay objetivo definido.${NC}"
         echo -e "${YELLOW}Primero elige el objetivo con la opción T.${NC}"
         pause
-        return
+        return 1
     fi
 
     echo -e "  Objetivo: ${GREEN}${target}${NC}"
@@ -821,35 +837,77 @@ full_workflow() {
     if ! ask_confirm "¿Ejecutar el flujo completo contra $target?"; then
         echo -e "${YELLOW}Operación cancelada${NC}"
         sleep 1
-        return
+        return 1
     fi
 
+    local -a phases=("00_Config" "01_OSINT" "02_Recon" "03_Scanners" "04_Enumeration" \
+                     "05_Exploitation" "06_PostExploitation" "10_Evidence" "11_Reports")
+    local total=${#phases[@]}
     local phase run_script
-    for phase in "00_Config" "01_OSINT" "02_Recon" "03_Scanners" "04_Enumeration" \
-                 "05_Exploitation" "06_PostExploitation" "10_Evidence" "11_Reports"; do
+    local ok=0 fail=0 omitidas=0 interrumpido_en=''
+    local no_ejecutadas=0
+    for phase in "${phases[@]}"; do
+        # Reset por fase: una fase saltada no hereda el estado de la anterior.
+        UI_LAST_STATUS=skip
         if [[ ! -d "$phase" ]]; then
             echo -e "${RED}✖ Fase $phase no encontrada${NC}"
-            continue
+        else
+            echo -e "\n${CYAN}▶  Fase: $phase${NC}"
+            if [[ "$phase" == "02_Recon" ]]; then
+                run_recon_phase
+            else
+                run_script=$(find "$phase" -maxdepth 1 -name "run_all_*.sh" -type f 2>/dev/null | head -1)
+                if [[ -n "$run_script" ]]; then
+                    execute_script "$run_script" "$phase"
+                else
+                    echo -e "${YELLOW}⚠  No hay run_all_*.sh en $phase; se salta.${NC}"
+                    sleep 1
+                    UI_LAST_STATUS=skip
+                fi
+            fi
         fi
 
-        echo -e "\n${CYAN}▶  Fase: $phase${NC}"
-
-        if [[ "$phase" == "02_Recon" ]]; then
-            run_recon_phase
-            continue
-        fi
-
-        run_script=$(find "$phase" -maxdepth 1 -name "run_all_*.sh" -type f 2>/dev/null | head -1)
-        if [[ -z "$run_script" ]]; then
-            echo -e "${YELLOW}⚠  No hay run_all_*.sh en $phase; se salta.${NC}"
-            sleep 1
-            continue
-        fi
-        execute_script "$run_script" "$phase"
+        case "${UI_LAST_STATUS-}" in
+            ok)
+                ok=$((ok+1))
+                ;;
+            fail)
+                fail=$((fail+1))
+                if [[ ${UI_READY:-0} == 1 ]]; then
+                    ui_confirm "¿Continuar con la siguiente fase?" --defecto-no || break
+                else
+                    ask_confirm "¿Continuar con la siguiente fase?" || break
+                fi
+                ;;
+            cancel|eof)
+                omitidas=$((omitidas+1))
+                break
+                ;;
+            interrupt)
+                interrumpido_en=$phase
+                break
+                ;;
+            ''|skip)
+                omitidas=$((omitidas+1))
+                ;;
+        esac
     done
 
-    echo -e "\n${GREEN}✔ Flujo de auditoría completado${NC}"
+    # No ejecutadas se calcula contra la lista completa de las nueve fases.
+    no_ejecutadas=$(( total - ok - fail ))
+    printf '\nResumen del flujo: %d OK, %d fallida, %d omitidas, %d no ejecutadas\n' \
+        "$ok" "$fail" "$omitidas" "$no_ejecutadas"
+    if [[ -n "$interrumpido_en" ]]; then
+        printf '%s Flujo de auditoría interrumpido en %s\n' "⚠" "$interrumpido_en"
+    fi
+    if [[ $ok -eq $total && $fail -eq 0 && -z "$interrumpido_en" ]]; then
+        printf '%s Flujo de auditoría completado\n' "✔"
+        pause
+        return 0
+    fi
+    printf '%s Flujo de auditoría NO completado\n' "✖"
     pause
+    return 1
 }
 
 # ─── Informe rápido (acción R) ──────────────────────────────
