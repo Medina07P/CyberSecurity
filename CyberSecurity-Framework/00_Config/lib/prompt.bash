@@ -162,8 +162,8 @@ _prompt_stable_tool() {
         if [[ -z "$value" && "$kind" == opcional ]]; then
             continue
         fi
-        # Password/command may begin with '-' and contain literal spaces. This
-        # exception is ONLY for this closed adapter; leaf validation stays final.
+        # Password/command may begin with '-' and contain literal spaces, like
+        # the generic slot loop; leaf validation stays final.
         if [[ "$type" == CONTRASENA || "$name" == COMANDO ]]; then
             [[ -n "$value" && ! "$value" =~ [[:cntrl:]] ]] || return 1
         else
@@ -176,11 +176,16 @@ _prompt_stable_tool() {
 
 # prompt_for_slots <script> <ruta-relativa>
 #   stdout: valores, uno por línea
-#   return: 0 ok | 1 cancelado por el usuario | 2 fin de entrada
+#   return: 0 ok | 1 cancelado por el usuario (! o vacío obligatorio cancelado)
+#   | 2 fin de entrada | 130 interrumpido. Sin límite de intentos.
 prompt_for_slots() {
     local script="$1" rel="$2"
-    local mode usage example target def value prompt attempt
-    local pos name kind type line
+    local mode usage example target def value prompt read_rc
+    local pos name kind type line up msg
+    local errores avisado secret literal ord n
+    local ex_rest ex_cmd ex_tok ex_line
+    local -a slotlines=() out=() ex_tokens=() rebuilt=()
+    local -a defaults=()
 
     mode=$(params_mode "$script" "$rel")
     if [[ "$mode" == stable ]]; then
@@ -188,8 +193,8 @@ prompt_for_slots() {
         return $?
     fi
     # A closed consumer under any other lexical identity (absolute path, extra
-    # prefix) must never fall into the generic slot loop: that loop echoes the
-    # secret and trims whitespace. Refuse explicitly instead of degrading mode.
+    # prefix) must never fall into the generic slot loop. Refuse explicitly
+    # instead of degrading mode.
     if params_is_stable_identity "${rel:-$script}"; then
         printf '✖ %s: identidad no canónica; usa la ruta relativa exacta al framework. No se piden credenciales por la vía genérica.\n' \
             "${rel:-$script}" >&2
@@ -200,11 +205,38 @@ prompt_for_slots() {
     usage=$(params_usage "$script" 2>/dev/null) || usage=""
     example=$(params_example "$script" 2>/dev/null) || example=""
 
+    mapfile -t slotlines < <(params_slots "$script")
+    local slot_count=${#slotlines[@]}
+
+    # ─── Cabecera: Ejemplo con la posición CONTRASENA como [oculto] ───
+    # Si el número de tokens no cuadra con los huecos, se omite la línea.
+    ex_line=""
+    if [[ -n "$example" && $slot_count -gt 0 ]]; then
+        ex_rest=$(printf '%s' "$example" | sed -E 's/^.*\.(sh|py|ps1)//')
+        ex_cmd=${example%"$ex_rest"}
+        ex_tokens=()
+        read -r -a ex_tokens <<< "$ex_rest"
+        if (( ${#ex_tokens[@]} == slot_count )); then
+            rebuilt=("${ex_tokens[@]}")
+            ord=0
+            for line in "${slotlines[@]}"; do
+                IFS='|' read -r pos name kind type <<< "$line"
+                [[ "$type" == CONTRASENA ]] && rebuilt[ord]="[oculto]"
+                ord=$((ord + 1))
+            done
+            ex_line="$ex_cmd"
+            for ex_tok in "${rebuilt[@]}"; do
+                ex_line+=" $ex_tok"
+            done
+            ex_line=${ex_line% }
+        fi
+    fi
+
     {
         printf '\nEste script necesita datos\n'
         printf -- '────────────────────────────────────────────────────────\n'
         [[ -n "$usage" ]] && printf '  Uso: %s\n' "$usage"
-        [[ -n "$example" ]] && printf '  Ej.: %s\n' "$example"
+        [[ -n "$ex_line" ]] && printf '  Ej.: %s\n' "$ex_line"
         printf '\n'
     } >&2
 
@@ -215,13 +247,14 @@ prompt_for_slots() {
             return 2
         fi
         line=$(printf '%s' "$line" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+        # `!` a solas cancela; la lectura mecánica no cambia.
+        [[ "$line" == "!" ]] && { printf 'Cancelado.\n' >&2; return 1; }
         [[ -z "$line" ]] && return 1
         split_args "$line"
         return 0
     fi
 
     # ─── Valores por defecto del Ejemplo: ───────────────────
-    local -a defaults=()
     local has_example=0
     if ! params_is_dangerous "$rel"; then
         if mapfile -t defaults < <(params_example_values "$script"); then
@@ -234,15 +267,24 @@ prompt_for_slots() {
 
     target=$(session_target)
 
-    local -a slotlines=() out=()
-    mapfile -t slotlines < <(params_slots "$script")
-    ((${#slotlines[@]})) || return 0
+    (( slot_count )) || return 0
 
+    n=0
     for line in "${slotlines[@]}"; do
         IFS='|' read -r pos name kind type <<< "$line"
+        n=$((n + 1))
+
+        # type siempre por params_type_of (nombre del hueco).
+        type=$(params_type_of "$name")
+        up=$(printf '%s' "$name" | tr '[:lower:]' '[:upper:]')
+
+        secret=0; literal=0
+        [[ "$type" == CONTRASENA ]] && secret=1
+        (( secret )) && literal=1
+        [[ "$up" == COMANDO ]] && literal=1
 
         def=""
-        [[ "$has_example" == "1" ]] && def="${defaults[$((pos - 1))]:-}"
+        [[ "$has_example" == "1" ]] && def="${defaults[$((n - 1))]:-}"
 
         case "$type" in
             IP|DOMINIO)
@@ -253,6 +295,9 @@ prompt_for_slots() {
                 ;;
         esac
 
+        # Un hueco CONTRASENA nunca toma valor por defecto de Ejemplo:.
+        (( secret )) && def=""
+
         prompt=$(_prompt_label "$name" "$type")
 
         if [[ -n "$def" ]]; then
@@ -261,30 +306,77 @@ prompt_for_slots() {
             printf '➜ %s: ' "$prompt" >&2
         fi
 
-        attempt=0
-        value=""
+        errores=0; avisado=0; value=""
         while :; do
-            if ! IFS= read -r value; then
+            # Lectura: ui_read_line si la capa de entrada está lista; si no,
+            # IFS= read -r. Secretos sin eco. rc130 tal cual; EOF -> 2.
+            if [[ "${UI_READY:-0}" == 1 ]]; then
+                if (( secret )); then
+                    ui_read_line value --secret
+                else
+                    ui_read_line value
+                fi
+            else
+                IFS= read -r value
+            fi
+            read_rc=$?
+            if (( read_rc == 130 )); then
+                return 130
+            fi
+            if (( read_rc != 0 )); then
                 return 2
             fi
-            value=$(printf '%s' "$value" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+
+            # `!` a solas en cualquier hueco cancela.
+            if [[ "$value" == "!" ]]; then
+                printf 'Cancelado.\n' >&2
+                return 1
+            fi
+
+            # Recorte solo si no es CONTRASENA ni COMANDO; los secretos conservan literal.
+            if (( ! literal )); then
+                value=$(printf '%s' "$value" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+                if [[ "$value" == "!" ]]; then
+                    printf 'Cancelado.\n' >&2
+                    return 1
+                fi
+            fi
+
             [[ -z "$value" ]] && value="$def"
 
+            # Vacío obligatorio (sin defecto) cancela; el opcional conserva posición.
             if [[ -z "$value" ]]; then
                 if [[ "$kind" == "opcional" ]]; then
+                    value=""
                     break
                 fi
                 printf '  ✖ Hace falta un valor.\n' >&2
+                printf 'Cancelado.\n' >&2
+                return 1
+            fi
+
+            msg=""
+            if (( literal )); then
+                # No vacío (ya comprobado) y sin caracteres de control.
+                if [[ "$value" =~ [[:cntrl:]] ]]; then
+                    msg="  ✖ Valor no admitido para $name."
+                fi
+            elif [[ "$value" == -* ]]; then
+                msg='  ✖ No puede empezar por «-»: la herramienta lo leería como una opción.'
             elif ! _prompt_validate "$type" "$value"; then
-                printf '  ✖ Valor no admitido para %s.\n' "$name" >&2
-            else
+                msg="  ✖ Valor no admitido para $name."
+            fi
+
+            if [[ -z "$msg" ]]; then
                 break
             fi
 
-            attempt=$((attempt + 1))
-            if (( attempt >= 3 )); then
-                printf '  ✖ Demasiados intentos, cancelado.\n' >&2
-                return 1
+            printf '%s\n' "$msg" >&2
+            errores=$((errores + 1))
+            # A partir del tercer error, una vez por hueco: cómo cancelar.
+            if (( errores >= 3 && avisado == 0 )); then
+                printf '  Escribe ! para cancelar.\n' >&2
+                avisado=1
             fi
             printf '➜ %s: ' "$prompt" >&2
         done

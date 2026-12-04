@@ -336,12 +336,14 @@ section "D4: fin de entrada"
 printf '' | prompt_for_slots "$FW/04_Enumeration/web/enum_web.sh" "04_Enumeration/web/enum_web.sh" >/dev/null 2>&1
 eq "EOF devuelve 2" "$?" "2"
 
-section "Cancelación tras 3 intentos"
-printf 'x;y\nx;y\nx;y\n' | prompt_for_slots "$FW/03_Scanners/network_scanners/nmap/nmap_scripts.sh" "x" >/dev/null 2>&1
-# nmap_scripts espera IP (no se valida como IP, pero 'x;y' pasa la regla universal)
-# así que probamos con un puerto inválido
-printf 'abc\nabc\nabc\n' | prompt_for_slots "$FW/06_PostExploitation/persistence/ssh_backdoor.sh" "x" >/dev/null 2>&1
-eq "puerto inválido 3 veces devuelve 1" "$?" "1"
+section "Slots sin expulsión"
+# Script sintético con Uso conocido: el assert no depende de los huecos de una hoja real.
+SLOTT="$TMPD/slot_sintetico.sh"
+printf '#!/bin/bash\n# Uso: ./slot_sintetico.sh <PUERTO>\nexit 0\n' > "$SLOTT"
+out=$(printf 'abc\nabc\nabc\n80\n' | prompt_for_slots "$SLOTT" "slot_sintetico.sh" 2>/dev/null)
+eq "tres inválidos y luego válido devuelve el válido" "$out" "80"
+printf '!\n' | prompt_for_slots "$SLOTT" "slot_sintetico.sh" >/dev/null 2>&1
+eq "! devuelve 1" "$?" "1"
 
 # ──────────────────────────────────────────────────────────
 section "scans.bash: rutas, nombres y línea base"
