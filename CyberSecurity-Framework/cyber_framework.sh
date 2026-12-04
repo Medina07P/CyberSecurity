@@ -272,20 +272,20 @@ execute_script() {
     # Module 10 is a fixed inventory even for direct/prepared calls. Route before
     # generic cd/chmod/argument UI; noncanonical paths are rejected, not resolved.
     case "/$1/" in
-        */10_Evidence/*) evidence_execute_script "$@"; return $? ;;
+        */10_Evidence/*) evidence_execute_script "$@"; local rc=$?; return $rc ;;
     esac
     case "/${2:-}/" in
-        */10_Evidence/*) evidence_execute_script "$@"; return $? ;;
+        */10_Evidence/*) evidence_execute_script "$@"; local rc=$?; return $rc ;;
     esac
     # 08 has file identities, never session targets or example defaults. This
     # also protects the original listing, not just the new guided menu.
     case "$1" in
-        08_Forensics/*) forensics_execute_script "$@"; return $? ;;
+        08_Forensics/*) forensics_execute_script "$@"; local rc=$?; return $rc ;;
     esac
     local script_path="$1"   # ruta relativa al framework
     local module_dir="$2"
     local original_dir="$PWD"
-    local rel_path values rc rc_run
+    local rel_path values rc rc_run marca producido
     local -a argv=()
     # Solo llamadas internas del menú guiado, con datos ya validados y confirmados.
     local prepared=0 basic_scanner=0
@@ -297,6 +297,13 @@ execute_script() {
             basic_scanner=1
         fi
     fi
+    # Pausa única: se captura el pedido y no se propaga a la hoja.
+    local no_pause=${UI_NO_PAUSE:-0}
+    # Estado real de esta invocación; se limpia al entrar y antes de `cd`.
+    UI_LAST_STATUS=''
+    UI_LAST_RC=''
+    UI_LAST_SCRIPT="$script_path"   # ruta relativa al framework, aún sin `cd`
+    UI_LAST_KIND=script
 
     # Es una CLI con subcomandos, no una herramienta que funcione vacía.
     # Reutilizar K evita pedir comandos manuales o claves por argv. El subshell
@@ -310,15 +317,43 @@ execute_script() {
 
     cd "$module_dir" || {
         echo -e "${RED}✖ Error: No se pudo acceder a $module_dir${NC}"
+        UI_LAST_STATUS=fail
+        UI_LAST_RC=1
         return 1
-    }
+        }
 
     rel_path="${script_path#$module_dir/}"
+    module_dir="$PWD"   # canonical absolute, for the output summary
 
     echo -e "\n${GREEN}▶  Ejecutando: ${rel_path}${NC}"
     echo -e "${DIM}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
 
-    [[ -x "$rel_path" ]] || chmod +x "$rel_path" 2>/dev/null
+    # Transporte PowerShell: sin `2>/dev/null`; sin pwsh/powershell.exe no se ejecuta.
+    local ps_shell=''
+    if [[ "$rel_path" == *.ps1 ]]; then
+        if command -v pwsh >/dev/null 2>&1; then
+            ps_shell=pwsh
+        elif command -v powershell.exe >/dev/null 2>&1; then
+            ps_shell=powershell.exe
+        else
+            echo -e "${RED}✖ PowerShell no disponible (no hay pwsh ni powershell.exe): $rel_path${NC}" >&2
+            UI_LAST_STATUS=fail
+            UI_LAST_RC=127
+            cd "$original_dir" 2>/dev/null || cd "$FRAMEWORK_DIR"
+            return 127
+        fi
+    fi
+
+    # Permisos: solo si la hoja no es ejecutable; no se oculta el stderr de chmod.
+    if [[ "$rel_path" != *.ps1 && ! -x "$rel_path" ]]; then
+        if ! chmod +x "$rel_path"; then
+            echo -e "${RED}✖ No se pudo hacer ejecutable $rel_path${NC}"
+            UI_LAST_STATUS=fail
+            UI_LAST_RC=126
+            cd "$original_dir" 2>/dev/null || cd "$FRAMEWORK_DIR"
+            return 126
+        fi
+    fi
 
     if params_is_generator "$rel_path"; then
         echo -e "${YELLOW}ℹ  Es un GENERADOR: escribe otro script, no escanea nada.${NC}"
@@ -328,7 +363,9 @@ execute_script() {
         echo -e "${RED}⚠  Herramienta intrusiva (escaneo intensivo / fuerza bruta / explotación / persistencia).${NC}"
         if ! ask_confirm "¿Confirmas que el objetivo está dentro de tu alcance autorizado?"; then
             echo -e "${YELLOW}Cancelado${NC}"
-            cd "$original_dir" || exit 1
+            UI_LAST_STATUS=cancel
+            UI_LAST_RC=0
+            cd "$original_dir" 2>/dev/null || cd "$FRAMEWORK_DIR"
             return 0
         fi
     fi
@@ -342,10 +379,29 @@ execute_script() {
 
     if [[ $rc -ne 0 ]]; then
         case "$rc" in
-            1) echo -e "${YELLOW}Cancelado: no se ha ejecutado nada.${NC}" ;;
-            2) echo -e "${RED}Entrada cerrada: no se ha ejecutado nada.${NC}" ;;
+            1)
+                echo -e "${YELLOW}Cancelado: no se ha ejecutado nada.${NC}"
+                UI_LAST_STATUS=cancel
+                UI_LAST_RC=0
+                ;;
+            2)
+                echo -e "${RED}Entrada cerrada: no se ha ejecutado nada.${NC}"
+                UI_LAST_STATUS=eof
+                UI_LAST_RC=0
+                ;;
+            130)
+                echo -e "${YELLOW}⚠ Interrumpido: no se ha ejecutado nada.${NC}"
+                UI_LAST_STATUS=interrupt
+                UI_LAST_RC=130
+                ;;
+            *)
+                echo -e "${YELLOW}Cancelado: no se ha ejecutado nada.${NC}"
+                UI_LAST_STATUS=cancel
+                UI_LAST_RC=0
+                ;;
         esac
-        cd "$original_dir" || exit 1
+        cd "$original_dir" 2>/dev/null || cd "$FRAMEWORK_DIR"
+        [[ $rc -eq 130 ]] && return 130
         return 0
     fi
 
@@ -356,6 +412,12 @@ execute_script() {
     script_arguments_summary "$script_path" "${argv[@]}"
     echo ""
 
+    # Marca antes de ejecutar; resumen de salidas tras ejecutar.
+    local marca
+    marca=$(mktemp)
+    # La asignación temporal de la llamada no se propaga a la hoja.
+    unset UI_NO_PAUSE
+
     if [[ "$rel_path" == *.py ]]; then
         if command -v python3 >/dev/null 2>&1; then
             python3 "$rel_path" "${argv[@]}"
@@ -363,17 +425,35 @@ execute_script() {
             python "$rel_path" "${argv[@]}"
         fi
     elif [[ "$rel_path" == *.ps1 ]]; then
-        pwsh "$rel_path" "${argv[@]}" 2>/dev/null || powershell.exe "$rel_path" "${argv[@]}"
+        "$ps_shell" "$rel_path" "${argv[@]}"
     else
         ./"$rel_path" "${argv[@]}"
     fi
     rc_run=$?
 
-    cd "$original_dir" || exit 1
+    # Resumen de salidas: ficheros nuevos/modificados tras la marca.
+    while IFS= read -r producido; do
+        printf '▪ %s\n' "${producido#$FRAMEWORK_DIR/}"
+    done < <(find "$FRAMEWORK_DIR/scans" "$module_dir" -type f -newer "$marca" -not -path '*/lib/*' -not -path '*/tests/*' 2>/dev/null | head -20)
+    rm -f "$marca"
+
+    cd "$original_dir" 2>/dev/null || cd "$FRAMEWORK_DIR"
 
     echo -e "\n${DIM}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
-    [[ $rc_run -ne 0 ]] && echo -e "${YELLOW}Código de salida: $rc_run${NC}"
-    pause
+    UI_LAST_RC=$rc_run
+    if [[ $rc_run -eq 0 ]]; then
+        UI_LAST_STATUS=ok
+        echo -e "${GREEN}✔ completado (rc=0)${NC}"
+    else
+        UI_LAST_STATUS=fail
+        echo -e "${YELLOW}✖ falló (rc=$rc_run)${NC}"
+    fi
+
+    # Pausa única tras una ejecución real; UI_NO_PAUSE=1 la suprime.
+    [[ ${no_pause} == 1 ]] || pause
+
+    return "$rc_run"
+
 }
 
 # ─── Función para navegar en un módulo ─────────────────────
