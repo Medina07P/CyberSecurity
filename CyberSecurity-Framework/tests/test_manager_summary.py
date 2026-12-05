@@ -63,11 +63,27 @@ class SummaryTests(unittest.TestCase):
     # ─── Casos base ────────────────────────────────────────────────
 
     def test_password_slot_is_redacted(self):
+        # Ronda 2: hueco PASSWORD en la posición 3; args `10.0.0.1 root S3cr3t-Pass`.
         r = self.run_summary('04_Enumeration/x.sh', ['10.0.0.1', 'root', 'S3cr3t-Pass'],
-                             slots_lines=['1|PASSWORD|obligatorio|CONTRASENA'])
+                             slots_lines=['1|HOST|obligatorio|IP',
+                                          '2|USER|obligatorio|USUARIO',
+                                          '3|PASSWORD|obligatorio|CONTRASENA'])
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn('S3cr3t-Pass', r.stdout)
         self.assertIn('[oculto]', r.stdout)
+        self.assertEqual(r.stderr, '')
+        # La redacción no se decide por el contenido: IP y usuario siguen visibles.
+        self.assertIn('10.0.0.1', r.stdout)
+        self.assertIn('root', r.stdout)
+
+    def test_value_content_alone_is_not_redacted(self):
+        """Ronda 2: hueco WORDLIST/FICHERO con valor .../passwords.txt → se muestra entero."""
+        value = '/usr/share/wordlists/passwords.txt'
+        r = self.run_summary('04_Enumeration/x.sh', [value],
+                             slots_lines=['1|WORDLIST|obligatorio|FICHERO'])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(value, r.stdout)
+        self.assertNotIn('[oculto]', r.stdout)
         self.assertEqual(r.stderr, '')
 
     def test_token_slot_is_redacted_by_name(self):

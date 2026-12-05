@@ -383,12 +383,6 @@ PY
                         *API_KEY*|*API_TOKEN*|*APIKEY*) hidden=1 ;;
                     esac
                 fi
-                # Valor que además contiene palabra de contraseña: se oculta.
-                if [[ $arg != *://* ]]; then
-                    case "${arg^^}" in
-                        *PASSWORD*|*PASSWD*|*PASS*|*CONTRASENA*|*CONTRASEÑA*) hidden=1 ;;
-                    esac
-                fi
                 # Bandera sensible con =valor (--password=x, token=x, KEY=x…).
                 if [[ $arg == *=* ]]; then
                     arg_name=${arg%%=*}
