@@ -28,7 +28,7 @@ def extract_function(source=None):
 class SummaryTests(unittest.TestCase):
     def run_summary(self, script_path, args=(), slots_lines=None,
                     real_params=False, framework_dir=None, cwd=None,
-                    script_text=None, script_rel=None):
+                    script_text=None, script_rel=None, extra_env=None):
         """Ejecuta script_arguments_summary extraído en un shell limpio."""
         tmp = tempfile.mkdtemp(prefix='manager-summary-')
         self.addCleanup(shutil.rmtree, tmp, True)
@@ -54,6 +54,8 @@ class SummaryTests(unittest.TestCase):
         env = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'LC_ALL': 'C.UTF-8'}
         if framework_dir is not None:
             env['FRAMEWORK_DIR'] = str(framework_dir)
+        if extra_env:
+            env.update(extra_env)
         result = subprocess.run(
             ['/bin/bash', '--noprofile', '--norc', str(driver)],
             capture_output=True, text=True, env=env,
@@ -174,6 +176,46 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn('/tmp/x.sh', r.stdout)
 
+
+    def test_sensitive_flag_value_starting_with_dash_is_redacted(self):
+        """Ronda 3 (Important 1): el valor tras bandera sensible se oculta aunque empiece por '-'."""
+        r = self.run_summary('04_Enumeration/x.sh',
+                             ['-u', 'root', '--password', '-secret', '--token', '-abc'],
+                             slots_lines=[])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn('-secret', r.stdout)
+        self.assertNotIn('-abc', r.stdout)
+        self.assertEqual(r.stdout.count('[oculto]'), 2, r.stdout)
+        self.assertEqual(r.stderr, '')
+
+    def test_url_userinfo_with_at_sign_is_redacted(self):
+        """Ronda 3 (Important 2): contraseña con '@' en userinfo → todo oculto, host intacto."""
+        r = self.run_summary('03_Scanners/x.sh', ['http://user:p@ss@host/path'],
+                             slots_lines=['1|URL|obligatorio|URL'])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('user:[oculto]@host/path', r.stdout)
+        self.assertNotIn('p@ss', r.stdout)
+
+    def test_malformed_slot_line_is_ignored(self):
+        """Ronda 3 (A): línea de hueco sin 3 separadores no cuenta ni desplaza posiciones."""
+        r = self.run_summary('04_Enumeration/x.sh', ['h', 'S3cr3t'],
+                             slots_lines=['garbage',
+                                          '1|HOST|obligatorio|IP',
+                                          '2|PASSWORD|obligatorio|CONTRASENA'])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn('S3cr3t', r.stdout)
+        self.assertEqual(r.stderr, '')
+
+    def test_summary_line_renders_colour_escapes(self):
+        """Ronda 3 (B): DIM/NC con escapes \\033 → ESC real; argumentos literales."""
+        r = self.run_summary('04_Enumeration/x.sh', ['hello'],
+                             slots_lines=[],
+                             extra_env={'DIM': '\033[2m', 'NC': '\033[0m'})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('\x1b', r.stdout)
+        self.assertNotIn('\\033', r.stdout)
+        self.assertLess(r.stdout.index('\x1b'), r.stdout.index('Argumentos:'), r.stdout)
+        self.assertIn('\x1b[0m', r.stdout)
 
 if __name__ == '__main__':
     unittest.main()

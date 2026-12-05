@@ -343,6 +343,7 @@ PY
             if [[ -n "$slots" ]]; then
                 while IFS= read -r slot_line; do
                     [[ -n "$slot_line" ]] || continue
+                    [[ $slot_line == *\|*\|*\|* ]] || continue
                     slot_name=${slot_line#*|}
                     slot_name=${slot_name%%|*}
                     slot_type=${slot_line##*|}
@@ -408,7 +409,7 @@ PY
                 case "${arg^^}" in
                     --PASSWORD|--PASSWD|--PASS|--TOKEN|--SECRET|--API-KEY|--APIKEY)
                         out+=("$arg")
-                        if (( i + 1 < total )) && [[ ${args[i+1]} != -* ]]; then
+                        if (( i + 1 < total )); then
                             out+=("[oculto]")
                             i=$((i + 2))
                         else
@@ -444,7 +445,7 @@ PY
                         local hostpath=${after#"$hostrest"}
                         if [[ $hostrest == *@* ]]; then
                             userinfo=${hostrest%@*}
-                            local hostright=${hostrest#*@}
+                            local hostright=${hostrest##*@}
                             if [[ $userinfo == *:* ]]; then
                                 userinfo="${userinfo%%:*}:[oculto]"
                             fi
@@ -489,7 +490,7 @@ PY
                 out+=("$emit")
                 i=$((i + 1))
             done
-            printf '%s\n' "${DIM:-}Argumentos: ${out[*]}${NC:-}"
+            printf '%b%s%b\n' "${DIM:-}" "Argumentos: ${out[*]}" "${NC:-}"
             ;;
     esac
 }
