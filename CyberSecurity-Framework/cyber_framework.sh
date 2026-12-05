@@ -10,10 +10,10 @@ cd "$FRAMEWORK_DIR" || exit 1
 
 # Librería del gestor: parser de Uso:, sesión del objetivo, estado de fases
 LIB_DIR="$FRAMEWORK_DIR/00_Config/lib"
-if [[ ! -f "$LIB_DIR/prompt.bash" ]]; then
-    echo "✖ Falta la librería del gestor en $LIB_DIR" >&2
-    exit 1
-fi
+
+# Guardia de versión: se requieren arrays asociativos (declare -gA), etc.
+[[ ${BASH_VERSINFO[0]:-0} -ge 4 ]] || { echo "✖ Se requiere Bash 4 o superior; versión actual: ${BASH_VERSION:-desconocida}." >&2; exit 1; }
+
 source "$LIB_DIR/params.bash"
 source "$LIB_DIR/session.bash"
 source "$LIB_DIR/phase_status.bash"
@@ -32,6 +32,49 @@ source "$LIB_DIR/evidence_menu.bash"
 source "$LIB_DIR/dependencies.bash"
 source "$LIB_DIR/dependencies_models.bash"
 source "$LIB_DIR/ai_menu.bash"
+
+# require_lib <fichero> <función-centinela>: verifica que la biblioteca existe
+# y define su función; mensajes en stderr, devuelve 1. No sale por sí misma.
+require_lib() {
+    local file="$1" sentinel="$2"
+    local lib_path
+    if [[ "$file" == /* ]]; then
+        lib_path="$file"
+    else
+        lib_path="$LIB_DIR/$file"
+    fi
+    local shown="${lib_path#"$FRAMEWORK_DIR"/}"
+    if [[ ! -f "$lib_path" ]]; then
+        printf '✖ Falta la biblioteca %s\n' "$shown" >&2
+        return 1
+    fi
+    if ! declare -F "$sentinel" >/dev/null 2>&1; then
+        printf '✖ La biblioteca %s no define %s\n' "$shown" "$sentinel" >&2
+        return 1
+    fi
+    return 0
+}
+
+# Caché de contadores del menú; invalidable con counts_invalidate.
+declare -gA _COUNTS_CACHE=()
+
+# Arranque verificado (solo al ejecutar, no al cargar con source): exige solo
+# las cuatro bibliotecas que necesita el primer menú; el resto se comprueba
+# donde se usa por primera vez con require_lib.
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    _CORE_LIBS=(
+        'params.bash params_mode'
+        'session.bash session_target'
+        'phase_status.bash phase_state'
+        'prompt.bash prompt_for_slots'
+    )
+    for _core_spec in "${_CORE_LIBS[@]}"; do
+        if ! require_lib "${_core_spec%% *}" "${_core_spec##* }"; then
+            exit 1
+        fi
+    done
+    unset _core_spec _CORE_LIBS
+fi
 
 # Colores
 RED='\033[0;31m'
@@ -74,40 +117,82 @@ show_banner() {
     echo ""
 }
 
+# count_scripts <dir> / count_files <dir>: contadores del menú con caché.
+# Excluyen lib/, tests/, scans/, results/, __pycache__ y *.bak; count_scripts
+# solo cuenta .sh/.py/.ps1 (todos los run_all_*.sh incluidos). Emiten el número
+# en stdout y lo dejan en _COUNT_RESULT; cachean en _COUNTS_CACHE (clave
+# "modo:dir") en el shell actual. counts_invalidate limpia la caché.
+counts_invalidate() {
+    _COUNTS_CACHE=()
+}
+
+count_files() {
+    local dir="$1" key="files:$1" n=0
+    if [[ -n "${_COUNTS_CACHE[$key]+_}" ]]; then
+        _COUNT_RESULT=${_COUNTS_CACHE[$key]}
+        printf '%s\n' "${_COUNTS_CACHE[$key]}"
+        return 0
+    fi
+    if [[ -d "$dir" ]]; then
+        n=$(find "$dir" -type f \
+                -not -path '*/lib/*' -not -path '*/tests/*' \
+                -not -path '*/scans/*' -not -path '*/results/*' \
+                -not -path '*/__pycache__/*' 2>/dev/null | wc -l)
+        n=${n//[[:space:]]/}
+    fi
+    _COUNT_RESULT=$n
+    _COUNTS_CACHE[$key]=$n
+    printf '%s\n' "$n"
+}
+
+count_scripts() {
+    local dir="$1" key="scripts:$1" n=0
+    if [[ -n "${_COUNTS_CACHE[$key]+_}" ]]; then
+        _COUNT_RESULT=${_COUNTS_CACHE[$key]}
+        printf '%s\n' "${_COUNTS_CACHE[$key]}"
+        return 0
+    fi
+    if [[ -d "$dir" ]]; then
+        n=$(find "$dir" -type f \
+                \( -name '*.sh' -o -name '*.py' -o -name '*.ps1' \) \
+                -not -name '*.bak' \
+                -not -path '*/lib/*' -not -path '*/tests/*' \
+                -not -path '*/scans/*' -not -path '*/results/*' \
+                -not -path '*/__pycache__/*' 2>/dev/null | wc -l)
+        n=${n//[[:space:]]/}
+    fi
+    _COUNT_RESULT=$n
+    _COUNTS_CACHE[$key]=$n
+    printf '%s\n' "$n"
+}
+
+# Fila de módulo: llama a los contadores en el shell actual (caché persistente).
+_status_row() {
+    local name="$1" mod="$2" nf ns padded
+    count_files "$mod" >/dev/null; nf=$_COUNT_RESULT
+    count_scripts "$mod" >/dev/null; ns=$_COUNT_RESULT
+    padded=$(printf '%*s' "$(( 20 - ${#name} ))" '')
+    echo -e "  ${GREEN}${name}${NC}${padded}▪ $(printf '%4s' "$nf") archivos  |  ⚙ $(printf '%3s' "$ns") scripts"
+}
+
 show_module_status() {
     echo -e "${YELLOW}━━━ MÓDULOS DISPONIBLES ━━━${NC}"
     echo ""
-    
-    count_files() {
-        if [[ -d "$1" ]]; then
-            find "$1" -type f 2>/dev/null | wc -l
-        else
-            echo "0"
-        fi
-    }
-    
-    count_scripts() {
-        if [[ -d "$1" ]]; then
-            find "$1" -name "*.sh" -o -name "*.py" -o -name "*.ps1" 2>/dev/null | wc -l
-        else
-            echo "0"
-        fi
-    }
-    
-    echo -e "  ${GREEN}00_Config${NC}           ▪ $(printf '%4s' "$(count_files 00_Config)") archivos  |  ⚙ $(printf '%3s' "$(count_scripts 00_Config)") scripts"
-    echo -e "  ${GREEN}01_OSINT${NC}            ▪ $(printf '%4s' "$(count_files 01_OSINT)") archivos  |  ⚙ $(printf '%3s' "$(count_scripts 01_OSINT)") scripts"
-    echo -e "  ${GREEN}02_Recon${NC}            ▪ $(printf '%4s' "$(count_files 02_Recon)") archivos  |  ⚙ $(printf '%3s' "$(count_scripts 02_Recon)") scripts"
-    echo -e "  ${GREEN}03_Scanners${NC}         ▪ $(printf '%4s' "$(count_files 03_Scanners)") archivos  |  ⚙ $(printf '%3s' "$(count_scripts 03_Scanners)") scripts"
-    echo -e "  ${GREEN}04_Enumeration${NC}      ▪ $(printf '%4s' "$(count_files 04_Enumeration)") archivos  |  ⚙ $(printf '%3s' "$(count_scripts 04_Enumeration)") scripts"
-    echo -e "  ${GREEN}05_Exploitation${NC}     ▪ $(printf '%4s' "$(count_files 05_Exploitation)") archivos  |  ⚙ $(printf '%3s' "$(count_scripts 05_Exploitation)") scripts"
-    echo -e "  ${GREEN}06_PostExploitation${NC} ▪ $(printf '%4s' "$(count_files 06_PostExploitation)") archivos  |  ⚙ $(printf '%3s' "$(count_scripts 06_PostExploitation)") scripts"
-    echo -e "  ${GREEN}07_Wireless${NC}         ▪ $(printf '%4s' "$(count_files 07_Wireless)") archivos  |  ⚙ $(printf '%3s' "$(count_scripts 07_Wireless)") scripts"
-    echo -e "  ${GREEN}08_Forensics${NC}        ▪ $(printf '%4s' "$(count_files 08_Forensics)") archivos  |  ⚙ $(printf '%3s' "$(count_scripts 08_Forensics)") scripts"
-    echo -e "  ${GREEN}09_Automation${NC}       ▪ $(printf '%4s' "$(count_files 09_Automation)") archivos  |  ⚙ $(printf '%3s' "$(count_scripts 09_Automation)") scripts"
-    echo -e "  ${GREEN}10_Evidence${NC}         ▪ $(printf '%4s' "$(count_files 10_Evidence)") archivos  |  ⚙ $(printf '%3s' "$(count_scripts 10_Evidence)") scripts"
-    echo -e "  ${GREEN}11_Reports${NC}          ▪ $(printf '%4s' "$(count_files 11_Reports)") archivos  |  ⚙ $(printf '%3s' "$(count_scripts 11_Reports)") scripts"
-    echo -e "  ${GREEN}12_Knowledge_Base${NC}   ▪ $(printf '%4s' "$(count_files 12_Knowledge_Base)") archivos  |  ⚙ $(printf '%3s' "$(count_scripts 12_Knowledge_Base)") scripts"
-    echo -e "  ${GREEN}13_Labs${NC}             ▪ $(printf '%4s' "$(count_files 13_Labs)") archivos  |  ⚙ $(printf '%3s' "$(count_scripts 13_Labs)") scripts"
+
+    _status_row "00_Config"         00_Config
+    _status_row "01_OSINT"          01_OSINT
+    _status_row "02_Recon"          02_Recon
+    _status_row "03_Scanners"       03_Scanners
+    _status_row "04_Enumeration"    04_Enumeration
+    _status_row "05_Exploitation"   05_Exploitation
+    _status_row "06_PostExploitation" 06_PostExploitation
+    _status_row "07_Wireless"       07_Wireless
+    _status_row "08_Forensics"      08_Forensics
+    _status_row "09_Automation"     09_Automation
+    _status_row "10_Evidence"       10_Evidence
+    _status_row "11_Reports"        11_Reports
+    _status_row "12_Knowledge_Base" 12_Knowledge_Base
+    _status_row "13_Labs"           13_Labs
     echo ""
 }
 
@@ -692,6 +777,8 @@ run_module_scripts() {
     local module_dir="$1"
     local module_name="$2"
 
+    require_lib module_intro.bash module_intro || return
+
     while true; do
         clear_screen
         echo -e "${CYAN}${BOLD}━━━ MÓDULO $module_name ━━━${NC}"
@@ -731,23 +818,23 @@ run_module_scripts() {
         while IFS= read -r script; do
             [[ -f "$script" ]] || continue
             scripts+=("$script"); categories+=("run_all")
-        done < <(find "$module_dir" -name "run_all_*.sh" -type f -not -path "*/lib/*" -not -path "*/tests/*" 2>/dev/null | sort)
+        done < <(find "$module_dir" -name "run_all_*.sh" -type f -not -name "*.bak" -not -path "*/lib/*" -not -path "*/tests/*" -not -path "*/scans/*" -not -path "*/results/*" -not -path "*/__pycache__/*" 2>/dev/null | sort)
 
         while IFS= read -r script; do
             [[ -f "$script" ]] || continue
             case "$script" in *run_all*|*.bak) continue ;; esac
             scripts+=("$script"); categories+=("script")
-        done < <(find "$module_dir" -name "*.sh" -type f -not -path "*/lib/*" -not -path "*/tests/*" 2>/dev/null | sort)
+        done < <(find "$module_dir" -name "*.sh" -type f -not -path "*/lib/*" -not -path "*/tests/*" -not -path "*/scans/*" -not -path "*/results/*" -not -path "*/__pycache__/*" 2>/dev/null | sort)
 
         while IFS= read -r script; do
             [[ -f "$script" ]] || continue
             scripts+=("$script"); categories+=("python")
-        done < <(find "$module_dir" -name "*.py" -type f -not -path "*/lib/*" -not -path "*/tests/*" 2>/dev/null | sort)
+        done < <(find "$module_dir" -name "*.py" -type f -not -path "*/lib/*" -not -path "*/tests/*" -not -path "*/scans/*" -not -path "*/results/*" -not -path "*/__pycache__/*" 2>/dev/null | sort)
 
         while IFS= read -r script; do
             [[ -f "$script" ]] || continue
             scripts+=("$script"); categories+=("powershell")
-        done < <(find "$module_dir" -name "*.ps1" -type f -not -path "*/lib/*" -not -path "*/tests/*" 2>/dev/null | sort)
+        done < <(find "$module_dir" -name "*.ps1" -type f -not -path "*/lib/*" -not -path "*/tests/*" -not -path "*/scans/*" -not -path "*/results/*" -not -path "*/__pycache__/*" 2>/dev/null | sort)
         fi
 
         if [[ ${#scripts[@]} -eq 0 ]]; then
@@ -808,6 +895,7 @@ run_module_scripts() {
         if [[ "$choice" == "0" ]]; then
             return
         elif [[ "$choice" == "R" || "$choice" == "r" ]]; then
+            counts_invalidate
             continue
         elif [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= ${#scripts[@]} )); then
             local idx=$((choice - 1))
@@ -918,6 +1006,8 @@ run_module_scripts() {
                 [[ -n "$max_val" ]] && unset BRUTE_MAX
                 [[ -n "$dicc_tipo" ]] && unset BRUTE_DICC_TIPO
             fi
+            # Una hoja puede haber creado/borrado scripts: refresca la caché.
+            counts_invalidate
         else
             echo -e "${RED}✖ Opción inválida${NC}"
             sleep 1
@@ -940,34 +1030,42 @@ module_recon() {
 }
 
 module_scanners() {
+    require_lib scanners_menu.bash scanners_menu || return 0
     scanners_menu
 }
 
 module_enumeration() {
+    require_lib enumeration_menu.bash enumeration_menu || return 0
     enumeration_menu
 }
 
 module_exploitation() {
+    require_lib exploitation_menu.bash exploitation_menu || return 0
     exploitation_menu
 }
 
 module_postexploitation() {
+    require_lib postexploitation_menu.bash postexploitation_menu || return 0
     postexploitation_menu
 }
 
 module_wireless() {
+    require_lib wireless_menu.bash wireless_menu || return 0
     wireless_menu
 }
 
 module_forensics() {
+    require_lib forensics_menu.bash forensics_menu || return 0
     forensics_menu
 }
 
 module_automation() {
+    require_lib automation_menu.bash automation_menu || return 0
     automation_menu
 }
 
 module_evidence() {
+    require_lib evidence_menu.bash evidence_menu || return 0
     evidence_menu
 }
 
@@ -1145,6 +1243,8 @@ quick_report() {
     local result rc html_file='' f
     local -a report_files=()
     local -a engine_args=()
+
+    require_lib report_profile.bash report_profile_get || return 0
 
     clear_screen
     echo -e "${CYAN}${BOLD}━━━ INFORME RÁPIDO ━━━${NC}"
@@ -1611,8 +1711,23 @@ main() {
             R|r) quick_report ;;
             T|t) change_target ;;
             K|k) keys_menu ;;
-            D|d) dependencies_menu ;;
-            I|i) ai_menu ;;
+            D|d)
+                if require_lib dependencies.bash dependencies_status \
+                    && require_lib dependencies_models.bash dependencies_offer_model_catalog; then
+                    dependencies_menu
+                else
+                    pause
+                    continue
+                fi
+                ;;
+            I|i)
+                if require_lib ai_menu.bash ai_menu; then
+                    ai_menu
+                else
+                    pause
+                    continue
+                fi
+                ;;
             \?|\?\?|help|HELP|H|h) show_help ;;
             Q|q|salir|exit)
                 echo -e "\n${GREEN}¡Hasta luego!${NC}"
