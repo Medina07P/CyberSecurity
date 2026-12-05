@@ -10,6 +10,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -96,7 +97,6 @@ def marker(out, key):
 
 class ManagerExecuteTests(unittest.TestCase):
     def setUp(self):
-        import tempfile
         self._tmp = tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR') or None)
         self.addCleanup(self._tmp.cleanup)
         self.tmp = Path(self._tmp.name)
@@ -199,6 +199,45 @@ class ManagerExecuteTests(unittest.TestCase):
         h = harness(self.tmp, '#!/bin/bash\nexit 0\n', 'ok.sh')
         r = h.run_leaf('ok.sh')
         self.assertEqual(r.returncode, 0, r.stderr)
+
+
+class RepeatOptionTests(unittest.TestCase):
+    """Opción E de la lista genérica, extrayendo run_module_scripts por texto."""
+
+    def test_repeat_option_hidden_for_secret_tool(self):
+        manager = MANAGER.read_text(encoding='utf-8')
+        listing = manager.split('run_module_scripts() {', 1)[1].split(
+            '# ─── Funciones para módulos específicos', 1)[0]
+        params = FW_SRC / '00_Config' / 'lib' / 'params.bash'
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            module = tmp / '06_PostExploitation'
+            module.mkdir(parents=True)
+            (module / 'stub.sh').write_text('#!/bin/bash\nexit 0\n', encoding='utf-8')
+            (module / 'stub.sh').chmod(0o755)
+            script = (
+                '#!/bin/bash\n'
+                'FRAMEWORK_DIR=$1\n'
+                'CYAN= RED= GREEN= YELLOW= DIM= WHITE= BOLD= NC=\n'
+                f'source {shlex.quote(str(params))} || exit 91\n'
+                'clear_screen() { :; }\n'
+                'module_intro() { :; }\n'
+                'pause() { :; }\n'
+                'execute_script() { :; }\n'
+                'ask_confirm() { return 0; }\n'
+                'UI_LAST_SCRIPT=06_PostExploitation/lateral_movement/ps_exec.sh\n'
+                'cd "$FRAMEWORK_DIR"\n'
+                'run_module_scripts() {\n' + listing + '\n'
+                'run_module_scripts 06_PostExploitation X\n'
+            )
+            runner = tmp / 'run_list.sh'
+            runner.write_text(script, encoding='utf-8')
+            runner.chmod(0o755)
+            res = subprocess.run(['/bin/bash', '--noprofile', '--norc', str(runner), str(tmp)],
+                                 input='0\n', text=True, capture_output=True,
+                                 env={**os.environ, 'TERM': 'xterm'}, timeout=15)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertNotIn('E.', res.stdout + res.stderr, res.stdout + res.stderr)
 
 
 if __name__ == '__main__':

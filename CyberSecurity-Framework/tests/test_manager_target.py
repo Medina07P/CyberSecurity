@@ -114,5 +114,40 @@ class ChangeTargetTests(unittest.TestCase):
         self.assertEqual(recorded, '', recorded)
 
 
+    def test_change_target_padded_number_is_decimal(self):
+        """`010` elige la décima entrada, no se lee en octal."""
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            lista = ''.join(f'host{n:02d}|x\n' for n in range(1, 11))
+            manager = MANAGER.read_text(encoding='utf-8')
+            extracted = manager.split('\nchange_target() {\n', 1)[1].partition('\n}')[0]
+            record = tmp / 'session_set_target.args'
+            targets = tmp / 'targets_list.txt'
+            targets.write_text(lista, encoding='utf-8')
+            script = (
+                '#!/bin/bash\n'
+                + f'source {PROMPT!s} || exit 91\n'
+                + STUBS.format(fw=str(FW))
+                + f'targets_from_config() {{ cat {targets!s}; }}\n'
+                + 'change_target() {\n' + extracted + '\n}\n'
+                + 'change_target'
+            )
+            env = {
+                **os.environ, 'TERM': 'xterm',
+                'RECORD': str(record),
+                'SESSION_FILE': str(tmp / 'session'),
+                'SESSION_SCOPE_FILE': str(tmp / 'scope.yaml'),
+                'SESSION_TARGETS_FILE': str(tmp / 'targets.txt'),
+                'PYTHONDONTWRITEBYTECODE': '1',
+            }
+            res = subprocess.run(['/bin/bash', '--noprofile', '--norc', '-c', script],
+                                 input='010\n', text=True, capture_output=True,
+                                 env=env, timeout=15)
+            recorded = record.read_text(encoding='utf-8') if record.exists() else ''
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(recorded.strip(), 'host10', recorded)
+        self.assertNotIn('host8', recorded, recorded)
+
+
 if __name__ == '__main__':
     unittest.main()

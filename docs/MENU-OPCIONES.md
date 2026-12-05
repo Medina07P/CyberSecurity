@@ -64,6 +64,10 @@ Visor forense: stdout de metadatos, lectura privada para hashes; no reabre origi
 | `R` | Informe rápido | 1 técnico,2 cliente,3 ambos,0 volver; perfil/nombres | genera desde datos existentes; ofrece abrir HTML; no inicia escáner ni acredita actualidad |
 | `T` | Cambiar objetivo | número de targets o0/manual; IP/dominio | guarda .session y registra scope.yaml/targets.txt con backups; scope es registro best-effort, no barrera de autorización |
 | `K` | Registro de API keys | subopción y herramienta/campo | puede leer/escribir HOME y registro; secretos nunca deben publicarse; Enter conserva y '-' borra |
+| `D` | Dependencias | `D` o `d`; opciones `0-2` (`1` instalar de la lista, `2` herramientas adicionales, `0` volver); en instalación números separados por espacio, `todas`, `0` o `!` cancela | abre `dependencies_menu`; muestra estado de binarios; instala por `sudo apt-get install -y` solo con confirmación literal `instalar`; lo no-apt (Ollama, avml, nmap-vulners, lime, volatility…) no se instala por apt; opción `2` instala/verifica Ollama, avml y nmap-vulners y ofrece catálogo de modelos con guardrail de recursos y `CONTINUAR_IGUAL`; si falta la biblioteca vuelve sin ejecutar |
+| `d` | Alias de `D` | tecla `d` | mismo comportamiento que `D`: abre el menú de dependencias; no instala nada sin confirmación literal `instalar` ni herramientas no-apt |
+| `I` | Asistente IA local | `I` o `i`, sin parámetros adicionales | abre `python3 09_Automation/ai/ai_assistant.py` en el framework con `SESSION_FILE`; si falta python3 avisa y vuelve; no ejecuta hojas, no concede permisos ni valida claves; no bloquea ni cierra el gestor; si termina con código distinto de 0 avisa |
+| `i` | Alias de `I` | tecla `i` | mismo comportamiento que `I`: abre el asistente de IA local; no ejecuta hojas ni concede permisos |
 | `?` | Ayuda | sin parámetros adicionales | muestra módulos, orden sugerido, marcas y rutas; no ejecuta auditoría |
 | `Q` | Salir | sin parámetros adicionales | termina gestor; no equivale a limpiar ni revertir operaciones previas |
 | `principal.vacio` | Redisplay principal | Enter sin texto | no despacha hoja ni concede permisos; vuelve a mostrar menú |
@@ -90,6 +94,7 @@ Visor forense: stdout de metadatos, lectura privada para hashes; no reabre origi
 | `lista.numero` | Ejecutar hoja por ruta | slots o argumentos manuales | efectos de tablas siguientes; run_all pide confirmación adicional; números no estables |
 | `lista.0` | Volver | ninguna adicional | sin ejecución nueva ni borrado de resultados |
 | `lista.R` | Recargar listado | ninguna adicional | redescubre fuentes, no genera informe ni ejecuta herramientas |
+| `lista.E` | Repetir la última hoja no peligrosa (vuelve a pedir los datos) | `E` o `e`; solo si la última hoja ejecutada pertenece a este módulo, no es peligrosa (no está en `dangerous.txt`) y no es una identidad estable (`ps_exec.sh`, `enum_smb.sh`) | vuelve a ejecutar la última hoja con `execute_script`; no reutiliza valores anteriores: vuelve a pedir todos los datos, incluidos los secretos; sin hoja repetible responde como opción no válida |
 
 ## Submenús específicos
 
@@ -104,6 +109,7 @@ siguen disponibles en la lista completa. Ver entradas para sus límites.
 | `03.3` | Elegir analizador web | URL explícita y subopción | no deduce HTTPS por puerto; ambas hojas generan tráfico activo |
 | `03.web.1` | Nikto | URL explícita validada | evalúa servidor, necesita salida completa; rc0 solo no basta |
 | `03.web.2` | Nuclei | URL explícita validada | HTTP medium/high/critical,10peticiones/s, sin Interactsh/update; no confirma automáticamente explotabilidad |
+| `03.web.3` | ZAP | URL explícita validada; herramienta `zaproxy` | spider y análisis pasivo (`zap_scan.sh`); puede tardar; exige `zaproxy`; confirmación; no confirma automáticamente explotabilidad |
 | `03.web.0` | Cancelar web | ninguna adicional | no lanza Nikto/Nuclei; conserva históricos |
 | `03.4` | Burp manual | consentimiento de apertura y puerto proxy opcional | abre GUI y explica Repeater; no envía curl ni autoriza tráfico posterior; Community no escanea ni guarda proyectos |
 | `03.5` | Lista avanzada original | elegir ruta y argumentos | incluye full/NSE/Masscan/RustScan; no es perfil básico seguro |

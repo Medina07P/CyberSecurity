@@ -324,6 +324,118 @@ class ManagerPtyTests(unittest.TestCase):
         session.send_after_prompt('Q\n')
         self.assertEqual(session.exit_code(), 0, session.text()[-2000:])
 
+    # ── E repite la última hoja no peligrosa y vuelve a pedir datos ──
+    def test_repeat_option_reruns_and_reprompts(self):
+        root = Path(tempfile.mkdtemp(prefix='manager-pty-'))
+        self.addCleanup(shutil.rmtree, root, True)
+        shutil.copy2(FW / 'cyber_framework.sh', root / 'cyber_framework.sh')
+        shutil.copytree(FW / '00_Config' / 'lib', root / '00_Config' / 'lib')
+        scripts = root / '00_Config' / 'scripts'
+        scripts.mkdir(parents=True)
+        hoja = scripts / 'hoja.sh'
+        hoja.write_text('#!/bin/bash\n# Uso: ./hoja.sh <PUERTO>\n'
+                        'printf "LISTO %s\\n" "$1"\nexit 0\n')
+        hoja.chmod(0o755)
+
+        session = self.spawn(['bash', './cyber_framework.sh'], cwd=root)
+        self.assertTrue(session.wait_for('Selecciona un módulo', timeout=20),
+                        session.text()[-2000:])
+        session.send_after_prompt('00\n')
+        self.assertTrue(session.wait_for('Selecciona un script', timeout=20),
+                        session.text()[-2000:])
+        # primera ejecución: se pide el puerto
+        session.send_after_prompt('1\n')
+        self.assertTrue(session.wait_for('PUERTO', timeout=20), session.text()[-2000:])
+        session.send_after_prompt('80\n')
+        self.assertTrue(session.wait_for('Presiona Enter', timeout=20), session.text()[-2000:])
+        session.send_after_prompt('\n')
+        # la lista vuelve a mostrarse con la opción E
+        mark = len(session.data)
+        self.assertTrue(session.wait_for('Selecciona un script', start=mark, timeout=20),
+                        session.text()[-2000:])
+        self.assertTrue(session.wait_for('E.', start=mark, timeout=20), session.text()[-2000:])
+        # E vuelve a ejecutar y vuelve a pedir el puerto (no reutiliza valores)
+        session.send_after_prompt('E\n')
+        self.assertTrue(session.wait_for('PUERTO', start=mark, timeout=20), session.text()[-2000:])
+        session.send_after_prompt('80\n')
+        self.assertTrue(session.wait_for('Presiona Enter', start=mark, timeout=20),
+                        session.text()[-2000:])
+        session.send_after_prompt('\n')
+        self.assertTrue(session.wait_for('Selecciona un script', start=mark, timeout=20),
+                        session.text()[-2000:])
+        self.assertEqual(session.text().count('Ejecutando'), 2, session.text()[-3000:])
+        session.send_after_prompt('0\n')
+        session.send_after_prompt('Q\n')
+        self.assertEqual(session.exit_code(), 0, session.text()[-2000:])
+
+    # ── E no se ofrece para hojas peligrosas ───────────────
+    def test_repeat_option_hidden_for_dangerous(self):
+        root = Path(tempfile.mkdtemp(prefix='manager-pty-'))
+        self.addCleanup(shutil.rmtree, root, True)
+        shutil.copy2(FW / 'cyber_framework.sh', root / 'cyber_framework.sh')
+        shutil.copytree(FW / '00_Config' / 'lib', root / '00_Config' / 'lib')
+        scripts = root / '00_Config' / 'scripts'
+        scripts.mkdir(parents=True)
+        hoja = scripts / 'hoja.sh'
+        hoja.write_text('#!/bin/bash\nprintf "LISTO\\n"\nexit 0\n')
+        hoja.chmod(0o755)
+        dangerous = root / '00_Config' / 'lib' / 'dangerous.txt'
+        with dangerous.open('a', encoding='utf-8') as fh:
+            fh.write('00_Config/scripts/hoja.sh\n')
+
+        session = self.spawn(['bash', './cyber_framework.sh'], cwd=root)
+        self.assertTrue(session.wait_for('Selecciona un módulo', timeout=20),
+                        session.text()[-2000:])
+        session.send_after_prompt('00\n')
+        self.assertTrue(session.wait_for('Selecciona un script', timeout=20),
+                        session.text()[-2000:])
+        session.send_after_prompt('1\n')
+        # hoja peligrosa: confirmación explícita
+        self.assertTrue(session.wait_for('(s/N)', timeout=20), session.text()[-2000:])
+        session.send_after_prompt('s\n')
+        self.assertTrue(session.wait_for('Presiona Enter', timeout=20), session.text()[-2000:])
+        session.send_after_prompt('\n')
+        mark = len(session.data)
+        self.assertTrue(session.wait_for('Selecciona un script', start=mark, timeout=20),
+                        session.text()[-2000:])
+        self.assertNotIn('E.', session.data[mark:].decode('utf-8', 'replace'),
+                         session.text()[-2000:])
+        session.send_after_prompt('E\n')
+        self.assertTrue(session.wait_for('Opción inválida', start=mark, timeout=20),
+                        session.text()[-2000:])
+
+    # ── números con ceros a la izquierda: base 10, no octal ─
+    def test_padded_number_selects_the_right_entry(self):
+        root = Path(tempfile.mkdtemp(prefix='manager-pty-'))
+        self.addCleanup(shutil.rmtree, root, True)
+        shutil.copy2(FW / 'cyber_framework.sh', root / 'cyber_framework.sh')
+        shutil.copytree(FW / '00_Config' / 'lib', root / '00_Config' / 'lib')
+        scripts = root / '00_Config' / 'scripts'
+        scripts.mkdir(parents=True)
+        for n in range(1, 11):
+            hoja = scripts / f'hoja{n:02d}.sh'
+            hoja.write_text(f'#!/bin/bash\nprintf "LISTO {n}\\n"\nexit 0\n')
+            hoja.chmod(0o755)
+
+        session = self.spawn(['bash', './cyber_framework.sh'], cwd=root)
+        self.assertTrue(session.wait_for('Selecciona un módulo', timeout=20),
+                        session.text()[-2000:])
+        session.send_after_prompt('00\n')
+        self.assertTrue(session.wait_for('Selecciona un script', timeout=20),
+                        session.text()[-2000:])
+        mark = len(session.data)
+        session.send_after_prompt('010\n')
+        self.assertTrue(session.wait_for('Ejecutando', start=mark, timeout=20),
+                        session.text()[-2000:])
+        self.assertTrue(session.wait_for('hoja10.sh', start=mark, timeout=20),
+                        session.text()[-2000:])
+        self.assertNotIn('LISTO 8', session.data[mark:].decode('utf-8', 'replace'),
+                         session.text()[-2000:])
+        session.send_after_prompt('\n')
+        session.send_after_prompt('0\n')
+        session.send_after_prompt('Q\n')
+        self.assertEqual(session.exit_code(), 0, session.text()[-2000:])
+
 
 if __name__ == '__main__':
     unittest.main()

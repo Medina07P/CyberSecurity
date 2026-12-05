@@ -302,6 +302,8 @@ change_target() {
             fi
 
             if [[ "$sel" =~ ^[0-9]+$ ]]; then
+                # Números con ceros a la izquierda: base 10 explícita, no octal.
+                sel=$((10#$sel))
                 if (( sel >= 1 && sel <= ${#lista[@]} )); then
                     entry="${lista[$((sel - 1))]}"
                     if session_set_target "${entry%%|*}"; then
@@ -875,6 +877,20 @@ run_module_scripts() {
         echo ""
         echo -e "  ${GREEN}0.${NC} ${YELLOW}Volver al menú principal${NC}"
         echo -e "  ${GREEN}R.${NC} ${YELLOW}Recargar la lista de scripts${NC}"
+
+        # Opción E: repetir la última hoja ejecutada en este módulo. No reutiliza
+        # valores (todo se vuelve a pedir, incluidos los secretos). Solo si la
+        # última hoja pertenece a este módulo, no es peligrosa y no es una
+        # identidad estable. Todo va aquí dentro: los fixtures cerrados extraen
+        # esta función por texto, sin el resto del gestor ni helpers nuevos.
+        local repetible=0
+        if [[ -n "${UI_LAST_SCRIPT:-}" ]] \
+            && [[ "${UI_LAST_SCRIPT#"$module_dir"/}" != "$UI_LAST_SCRIPT" ]] \
+            && { ! declare -F params_is_dangerous >/dev/null 2>&1 || ! params_is_dangerous "$UI_LAST_SCRIPT"; } \
+            && { ! declare -F params_is_stable_identity >/dev/null 2>&1 || ! params_is_stable_identity "$UI_LAST_SCRIPT"; }; then
+            repetible=1
+            echo -e "  ${GREEN}E.${NC} ${YELLOW}Repetir: ${UI_LAST_SCRIPT#"$module_dir"/}${NC}"
+        fi
         echo ""
 
         # Descarta lo tecleado mientras se dibujaba la lista.
@@ -900,7 +916,18 @@ run_module_scripts() {
         elif [[ "$choice" == "R" || "$choice" == "r" ]]; then
             if declare -F counts_invalidate >/dev/null 2>&1; then counts_invalidate; fi
             continue
-        elif [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= ${#scripts[@]} )); then
+        elif [[ "$choice" == E || "$choice" == e ]]; then
+            # Repetir la última hoja no peligrosa de este módulo sin reutilizar
+            # valores; sin hoja repetible responde como opción no válida.
+            if (( repetible )); then
+                execute_script "$UI_LAST_SCRIPT" "$module_dir"
+                # Una hoja puede haber creado/borrado scripts: refresca la caché.
+                if declare -F counts_invalidate >/dev/null 2>&1; then counts_invalidate; fi
+            else
+                echo -e "${RED}✖ Opción inválida${NC}"
+                sleep 1
+            fi
+        elif [[ "$choice" =~ ^[0-9]+$ ]] && { choice=$((10#$choice)); (( choice >= 1 && choice <= ${#scripts[@]} )); }; then
             local idx=$((choice - 1))
             if [[ "$module_dir" == 08_Forensics || "$module_dir" == 10_Evidence ]]; then
                 # Its coordinator only runs selected sources; original-list
