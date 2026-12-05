@@ -219,5 +219,48 @@ class StartupTests(unittest.TestCase):
         self.assertIn("¡Hasta luego!", result.stdout)
 
 
+class ExtractedRunModuleTests(unittest.TestCase):
+    def test_run_module_scripts_works_without_require_lib(self):
+        """Los fixtures cerrados extraen run_module_scripts por texto, sin require_lib.
+
+        Misma extracción que tests/test_evidence_menu.py y
+        tests/cross_module_fixture._manager_functions: cuerpo entre
+        'run_module_scripts() {' y el marcador '# ─── Funciones para módulos específicos',
+        redefinida en un shell con stubs, sin require_lib ni counts_invalidate.
+        """
+        manager = MANAGER.read_text(encoding="utf-8")
+        listing = manager.split("run_module_scripts() {", 1)[1].split(
+            "# ─── Funciones para módulos específicos", 1)[0]
+        tmp = tempfile.TemporaryDirectory(prefix="manager-extracted-", dir=os.environ.get("TMPDIR", "/tmp/opencode"))
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        mod = root / "01_OSINT"
+        mod.mkdir()
+        (mod / "inert.sh").write_text("#!/bin/bash\nexit 97\n")
+        body = (
+            "clear_screen() { :; }\n"
+            "module_intro() { :; }\n"
+            "params_is_dangerous() { return 1; }\n"
+            "params_mode() { echo manual; }\n"
+            "params_is_generator() { return 1; }\n"
+            "pause() { :; }\n"
+            f'cd "{root}"\n'
+            "run_module_scripts() {" + listing +
+            f"\nrun_module_scripts {mod.name} original\n"
+        )
+        env = dict(os.environ)
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["TERM"] = "dumb"
+        result = subprocess.run(
+            [BASH, "--noprofile", "--norc", "-c", body],
+            input="0\n", text=True, capture_output=True, cwd=str(root), env=env, timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("scripts disponibles", result.stdout)
+        self.assertNotIn("command not found", result.stderr)
+        self.assertNotIn("require_lib", result.stderr)
+        self.assertNotIn("counts_invalidate", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

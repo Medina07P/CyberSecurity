@@ -777,7 +777,10 @@ run_module_scripts() {
     local module_dir="$1"
     local module_name="$2"
 
-    require_lib module_intro.bash module_intro || return
+    # Los fixtures cerrados extraen esta función por texto, sin el helper del gestor.
+    if declare -F require_lib >/dev/null 2>&1; then
+        require_lib module_intro.bash module_intro || return 0
+    fi
 
     while true; do
         clear_screen
@@ -895,7 +898,7 @@ run_module_scripts() {
         if [[ "$choice" == "0" ]]; then
             return
         elif [[ "$choice" == "R" || "$choice" == "r" ]]; then
-            counts_invalidate
+            if declare -F counts_invalidate >/dev/null 2>&1; then counts_invalidate; fi
             continue
         elif [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= ${#scripts[@]} )); then
             local idx=$((choice - 1))
@@ -1007,7 +1010,7 @@ run_module_scripts() {
                 [[ -n "$dicc_tipo" ]] && unset BRUTE_DICC_TIPO
             fi
             # Una hoja puede haber creado/borrado scripts: refresca la caché.
-            counts_invalidate
+            if declare -F counts_invalidate >/dev/null 2>&1; then counts_invalidate; fi
         else
             echo -e "${RED}✖ Opción inválida${NC}"
             sleep 1
