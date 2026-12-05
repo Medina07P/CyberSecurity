@@ -240,6 +240,90 @@ class ManagerPtyTests(unittest.TestCase):
         self.assertEqual(session.exit_code(), 0, session.text()[-2000:])
         self.assertIn('RC=130', session.text(), session.text()[-2000:])
 
+    # ── framework temporal con una hoja stub (LISTO, rc 0) ──
+    def _stub_framework(self):
+        """Copia cyber_framework.sh + 00_Config/lib y crea 00_Config/scripts/hoja.sh."""
+        root = Path(tempfile.mkdtemp(prefix='manager-pty-'))
+        self.addCleanup(shutil.rmtree, root, True)
+        shutil.copy2(FW / 'cyber_framework.sh', root / 'cyber_framework.sh')
+        shutil.copytree(FW / '00_Config' / 'lib', root / '00_Config' / 'lib')
+        scripts = root / '00_Config' / 'scripts'
+        scripts.mkdir(parents=True)
+        hoja = scripts / 'hoja.sh'
+        hoja.write_text('#!/bin/bash\nprintf "LISTO\\n"\nexit 0\n')
+        hoja.chmod(0o755)
+        return root
+
+    # ── la lista acepta número y 0, sin ✖ ─────────────────
+    def test_module_list_accepts_number_and_zero(self):
+        root = self._stub_framework()
+        session = self.spawn(['bash', './cyber_framework.sh'], cwd=root)
+        self.assertTrue(session.wait_for('Selecciona un módulo', timeout=20),
+                        session.text()[-2000:])
+        session.send_after_prompt('00\n')
+        self.assertTrue(session.wait_for('Selecciona un script', timeout=20),
+                        session.text()[-2000:])
+        session.send_after_prompt('1\n')
+        self.assertTrue(session.wait_for('Ejecutando', timeout=20),
+                        session.text()[-2000:])
+        # Espera el fin de la pausa tras la hoja (LISTO) y libera el Enter.
+        self.assertTrue(session.wait_for('Presiona Enter', timeout=20),
+                        session.text()[-2000:])
+        session.send_after_prompt('\n')
+        mark = len(session.data)
+        self.assertTrue(session.wait_for('Selecciona un script', start=mark, timeout=20),
+                        session.text()[-2000:])
+        session.send_after_prompt('0\n')
+        self.assertTrue(session.wait_for('Selecciona un módulo', start=mark, timeout=20),
+                        session.text()[-2000:])
+        session.send_after_prompt('Q\n')
+        self.assertEqual(session.exit_code(), 0, session.text()[-2000:])
+        self.assertNotIn('✖', session.text(), session.text()[-2000:])
+
+    # ── una sola pausa tras la acción ─────────────────────
+    def test_single_pause_after_action(self):
+        root = self._stub_framework()
+        session = self.spawn(['bash', './cyber_framework.sh'], cwd=root)
+        self.assertTrue(session.wait_for('Selecciona un módulo', timeout=20),
+                        session.text()[-2000:])
+        session.send_after_prompt('00\n')
+        self.assertTrue(session.wait_for('Selecciona un script', timeout=20),
+                        session.text()[-2000:])
+        session.send_after_prompt('1\n')
+        self.assertTrue(session.wait_for('Ejecutando', timeout=20),
+                        session.text()[-2000:])
+        start = len(session.data)
+        self.assertTrue(session.wait_for('Presiona Enter', start=start, timeout=20),
+                        session.text()[-2000:])
+        session.send_after_prompt('\n')
+        self.assertTrue(session.wait_for('Selecciona un script', start=start, timeout=20),
+                        session.text()[-2000:])
+        # Entre «Ejecutando» y el siguiente prompt hay exactamente una pausa.
+        segment = session.data[start:].decode('utf-8', 'replace')
+        segment = segment.split('Selecciona un script', 1)[0]
+        self.assertEqual(segment.count('Presiona Enter'), 1, segment)
+        session.send_after_prompt('0\n')
+        session.send_after_prompt('Q\n')
+        self.assertEqual(session.exit_code(), 0, session.text()[-2000:])
+
+    # ── una opción vacía no rompe el gestor ────────────────
+    def test_empty_option_does_not_crash(self):
+        root = self._stub_framework()
+        session = self.spawn(['bash', './cyber_framework.sh'], cwd=root)
+        self.assertTrue(session.wait_for('Selecciona un módulo', timeout=20),
+                        session.text()[-2000:])
+        session.send_after_prompt('00\n')
+        self.assertTrue(session.wait_for('Selecciona un script', timeout=20),
+                        session.text()[-2000:])
+        mark = len(session.data)
+        session.send_after_prompt('\n')
+        self.assertTrue(session.wait_for('Selecciona un script', start=mark, timeout=20),
+                        session.text()[-2000:])
+        self.assertIsNone(session.poll(), 'el gestor murió con opción vacía')
+        session.send_after_prompt('0\n')
+        session.send_after_prompt('Q\n')
+        self.assertEqual(session.exit_code(), 0, session.text()[-2000:])
+
 
 if __name__ == '__main__':
     unittest.main()

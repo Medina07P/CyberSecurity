@@ -8,6 +8,13 @@ DEPENDENCIES_LIB_DIR="$(cd "$_dependencies_self_dir" && pwd)"
 unset _dependencies_self _dependencies_self_dir
 declare -ga DEPENDENCIES_EXTRA_ORDER=(ollama avml nmap-vulners)
 
+# La capa de entrada (ui_ask/ui_read_line/…) vive en prompt.bash; en el gestor
+# siempre está cargada. Si esta biblioteca se carga sola, cargarla sin ruido.
+# Las pruebas la cargan sola, también en subshells con PATH cerrado.
+if ! declare -F ui_ask >/dev/null 2>&1 && [[ -f "$DEPENDENCIES_LIB_DIR/prompt.bash" ]]; then
+    source "$DEPENDENCIES_LIB_DIR/prompt.bash"
+fi
+
 declare -gA DEPENDENCIES_MAP=(
     [nmap]=nmap [masscan]=masscan [rustscan]=rustscan [nikto]=nikto
     [nuclei]=nuclei [burpsuite]=burpsuite [python3]=python3
@@ -167,8 +174,10 @@ dependencies_install() {
         return 0
     fi
     printf 'Paquetes a instalar: %s\n' "$*" >&2
-    printf "Escribe 'instalar' para continuar (cualquier otra entrada cancela): " >&2
-    if ! IFS= read -r respuesta || [[ "$respuesta" != 'instalar' ]]; then
+    local respuesta= rc=0
+    ui_ask respuesta "Escribe 'instalar' para continuar (cualquier otra entrada cancela): " || rc=$?
+    (( rc == 130 )) && { ui_reset_interrupt; rc=1; }
+    if (( rc != 0 )) || [[ "$respuesta" != 'instalar' ]]; then
         printf 'Instalación cancelada.\n' >&2
         return 1
     fi
@@ -206,9 +215,10 @@ dependencies_extra_missing() {
 
 dependencies_install_nmap_vulners() {
     dependencies_binary_ok nmap-vulners && { printf 'nmap-vulners ya está instalado.\n' >&2; return 0; }
-    printf 'Clona vulnersCom/nmap-vulners de GitHub y copia vulners.nse a /usr/share/nmap/scripts/ con sudo; ejecuta "nmap --script-updatedb" al final.\nEscribe NMAP_VULNERS_SI para continuar (cualquier otra entrada cancela): ' >&2
-    local respuesta; IFS= read -r respuesta
-    [[ "$respuesta" == 'NMAP_VULNERS_SI' ]] || { printf 'Instalación de nmap-vulners cancelada.\n' >&2; return 1; }
+    local respuesta= rc=0
+    ui_ask respuesta $'Clona vulnersCom/nmap-vulners de GitHub y copia vulners.nse a /usr/share/nmap/scripts/ con sudo; ejecuta "nmap --script-updatedb" al final.\nEscribe NMAP_VULNERS_SI para continuar (cualquier otra entrada cancela): ' || rc=$?
+    (( rc == 130 )) && { ui_reset_interrupt; rc=1; }
+    [[ $rc == 0 && "$respuesta" == 'NMAP_VULNERS_SI' ]] || { printf 'Instalación de nmap-vulners cancelada.\n' >&2; return 1; }
     local tmp; tmp=$(mktemp -d)
     if ! git clone --depth 1 https://github.com/vulnersCom/nmap-vulners.git "$tmp/nmap-vulners"; then
         printf 'No se pudo clonar nmap-vulners.\n' >&2; rm -rf "$tmp"; return 1
@@ -244,8 +254,9 @@ except Exception:
 
 dependencies_offer_github_token() {
     [[ -n "$(dependencies_github_token)" ]] && return 0
-    printf 'No hay un token de GitHub guardado; uno evita el límite de 60 peticiones/hora sin autenticar.\nToken de GitHub (opcional, Enter para omitir; nunca se imprime): ' >&2
-    local respuesta; IFS= read -r respuesta
+    local respuesta= rc=0
+    ui_ask respuesta $'No hay un token de GitHub guardado; uno evita el límite de 60 peticiones/hora sin autenticar.\nToken de GitHub (opcional, Enter para omitir; nunca se imprime): ' || rc=$?
+    (( rc == 130 )) && { ui_reset_interrupt; return 0; }
     [[ -n "$respuesta" ]] || return 0
     printf '%s' "$respuesta" | python3 "$DEPENDENCIES_LIB_DIR/../scripts/api_keys.py" poner theharvester github.key --stdin >/dev/null 2>&1
 }
@@ -292,9 +303,10 @@ dependencies_verify_avml() {
 
 dependencies_install_avml() {
     dependencies_binary_ok avml && { printf 'avml ya está instalado.\n' >&2; return 0; }
-    printf 'Descarga el binario de avml desde las releases de GitHub (microsoft/avml) a /usr/local/bin/avml con sudo. No hay suma de verificación oficial publicada: la integridad depende de HTTPS y del dominio de GitHub, no de una firma.\nEscribe AVML_SI para continuar (cualquier otra entrada cancela): ' >&2
-    local respuesta; IFS= read -r respuesta
-    [[ "$respuesta" == 'AVML_SI' ]] || { printf 'Instalación de avml cancelada.\n' >&2; return 1; }
+    local respuesta= rc=0
+    ui_ask respuesta $'Descarga el binario de avml desde las releases de GitHub (microsoft/avml) a /usr/local/bin/avml con sudo. No hay suma de verificación oficial publicada: la integridad depende de HTTPS y del dominio de GitHub, no de una firma.\nEscribe AVML_SI para continuar (cualquier otra entrada cancela): ' || rc=$?
+    (( rc == 130 )) && { ui_reset_interrupt; rc=1; }
+    [[ $rc == 0 && "$respuesta" == 'AVML_SI' ]] || { printf 'Instalación de avml cancelada.\n' >&2; return 1; }
     dependencies_offer_github_token
     local release; release=$(dependencies_avml_release) || { printf 'No se pudo resolver la última versión de avml.\n' >&2; return 1; }
     local tag="${release%%|*}" url="${release#*|}" tmp; tmp=$(mktemp)
@@ -472,17 +484,19 @@ dependencies_install_ollama() {
     fi
     if command -v ollama >/dev/null 2>&1; then
         printf 'ollama está en PATH, pero le falta el runner «llama-server»: por eso el asistente recibe HTTP 500 al generar. Se extraerá solo el runner del paquete oficial (sin tocar tus modelos ni el servicio).\n' >&2
-        printf 'Escribe OLLAMA_SI para continuar (cualquier otra entrada cancela): ' >&2
-        local reparar; IFS= read -r reparar
-        [[ "$reparar" == 'OLLAMA_SI' ]] || { printf 'Reparación de Ollama cancelada.\n' >&2; return 1; }
+        local reparar= rc=0
+        ui_ask reparar 'Escribe OLLAMA_SI para continuar (cualquier otra entrada cancela): ' || rc=$?
+        (( rc == 130 )) && { ui_reset_interrupt; rc=1; }
+        [[ $rc == 0 && "$reparar" == 'OLLAMA_SI' ]] || { printf 'Reparación de Ollama cancelada.\n' >&2; return 1; }
         dependencies_ollama_repair_runner || return 1
         printf 'ollama reparado correctamente (runner llama-server).\n' >&2
         dependencies_offer_model_catalog
         return 0
     fi
-    printf 'Ejecuta el instalador oficial de Ollama (curl -fsSL https://ollama.com/install.sh | sh); puede pedir la contraseña de sudo por su cuenta e instala un servicio en segundo plano.\nEscribe OLLAMA_SI para continuar (cualquier otra entrada cancela): ' >&2
-    local respuesta; IFS= read -r respuesta
-    [[ "$respuesta" == 'OLLAMA_SI' ]] || { printf 'Instalación de Ollama cancelada.\n' >&2; return 1; }
+    local respuesta= rc=0
+    ui_ask respuesta $'Ejecuta el instalador oficial de Ollama (curl -fsSL https://ollama.com/install.sh | sh); puede pedir la contraseña de sudo por su cuenta e instala un servicio en segundo plano.\nEscribe OLLAMA_SI para continuar (cualquier otra entrada cancela): ' || rc=$?
+    (( rc == 130 )) && { ui_reset_interrupt; rc=1; }
+    [[ $rc == 0 && "$respuesta" == 'OLLAMA_SI' ]] || { printf 'Instalación de Ollama cancelada.\n' >&2; return 1; }
     printf '⚙  Ejecutando el instalador oficial (descarga ~1,5 GB; puede tardar varios minutos y su salida aparece debajo)...\n' >&2
     if ! curl -fsSL https://ollama.com/install.sh | sh; then
         printf 'El instalador de Ollama terminó con error.\n' >&2; return 1
