@@ -1,10 +1,10 @@
 # AGENTS.md
 
 **Entrada, cancelación y salidas honestas del gestor (Tasks 1–12),
-2026-12-16 — rama local `feat/gestor-entrada-errores` desde `c2d79f0`
-(22 commits, con la revisión final de la rama y una ola que corrigió sus
-tres Important en `27ff4dc`), sin merge a
-`develop` y sin push:** capa de entrada `ui_*` en
+2026-12-16 — rama `feat/gestor-entrada-errores` integrada en `develop`
+(fast-forward local desde `c2d79f0`; 23 commits, con la revisión final de
+la rama y una ola que corrigió sus tres Important en `27ff4dc`), sin
+push:** capa de entrada `ui_*` en
 `00_Config/lib/prompt.bash` (`UI_READY`, `ui_ask`, `ui_read_line`,
 `ui_confirm`, `ui_pause`, `ui_reset_interrupt`) que descarta lo tecleado
 antes del prompt en terminal real, devuelve 130 ante Ctrl+C y trata el
