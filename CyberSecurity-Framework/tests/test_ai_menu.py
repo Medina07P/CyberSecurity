@@ -45,6 +45,11 @@ class _FakeAssistant:
         self.conversation = context.Conversation(max_tokens=10000)
         self.target = "10.0.0.5"
         self.resumen_recuperado = resumen_recuperado
+        self.data_dir = None
+        self.slug = None
+        self.ficha_index = None
+        self.embedding_model = ""
+        self.memoria_recuperada = False
 
 
 class NoticeTimingTests(unittest.TestCase):
@@ -103,6 +108,58 @@ class SummariesDirCreationTests(unittest.TestCase):
             assistant.conversation.add("user", "hola")
             menu._save_summary(assistant, io.StringIO())
             self.assertTrue((Path(d) / "summaries").is_dir())
+
+
+class EmbeddingsAndMemoryMenuTests(unittest.TestCase):
+    def test_header_shows_embeddings_state(self):
+        class Idx:
+            mode = "listo"
+        a = _FakeAssistant(_TogglingClient())
+        a.ficha_index = Idx()
+        a.embedding_model = "paraphrase-multilingual"
+        out = io.StringIO()
+        menu.run(io.StringIO("0\n"), out, lambda: a)
+        self.assertIn("embeddings: paraphrase-multilingual ✔", out.getvalue())
+
+    def test_header_warns_when_vectors_are_missing(self):
+        class Idx:
+            mode = "sin_vectores"
+        a = _FakeAssistant(_TogglingClient())
+        a.ficha_index = Idx()
+        a.embedding_model = "paraphrase-multilingual"
+        out = io.StringIO()
+        menu.run(io.StringIO("0\n"), out, lambda: a)
+        self.assertIn("reindexar", out.getvalue())
+
+    def test_memory_saved_after_answer(self):
+        with tempfile.TemporaryDirectory() as d:
+            a = _FakeAssistant(_TogglingClient())
+            a.data_dir = d
+            a.slug = None
+            a.ask = lambda *args, **kwargs: type("A", (), {
+                "text": "respuesta", "sources": [], "used_model": False,
+                "notice": None})()
+            out = io.StringIO()
+            menu.run(io.StringIO("4\npregunta\n0\n"), out, lambda: a)
+            self.assertTrue((Path(d) / "memoria" / "sin_objetivo.json").is_file())
+
+    def test_nueva_clears_memory(self):
+        with tempfile.TemporaryDirectory() as d:
+            a = _FakeAssistant(_TogglingClient())
+            a.data_dir = d
+            a.slug = None
+            a.conversation.add("user", "hola")
+            menu._save_memory(a)
+            self.assertTrue((Path(d) / "memoria" / "sin_objetivo.json").is_file())
+            menu.run(io.StringIO("5\nn\n0\n"), io.StringIO(), lambda: a)
+            self.assertFalse((Path(d) / "memoria" / "sin_objetivo.json").exists())
+
+    def test_memory_restored_notice_once(self):
+        a = _FakeAssistant(_TogglingClient())
+        a.memoria_recuperada = True
+        out = io.StringIO()
+        menu.run(io.StringIO("\n0\n"), out, lambda: a)
+        self.assertEqual(out.getvalue().count("He recuperado la conversación anterior"), 1)
 
 
 if __name__ == "__main__":

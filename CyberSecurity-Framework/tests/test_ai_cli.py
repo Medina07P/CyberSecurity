@@ -110,12 +110,21 @@ class CliBase(unittest.TestCase):
         (docs / "guia.md").write_text(
             "# Guia\n\nEl informe se genera con la tecla R del menu.\n",
             encoding="utf-8")
+        ficha = (self.fw / "00_Config" / "lib" / "ai" / "fichas"
+                 / "modulos" / "03.md")
+        ficha.parent.mkdir(parents=True)
+        ficha.write_text(
+            "# Módulo 03 — Escáneres\n\nPara qué sirve: Escanear puertos.\n",
+            encoding="utf-8")
 
-    def _write_config(self, url, model="fake:1b"):
+    def _write_config(self, url, model="fake:1b", modelo_embeddings="fake:1b"):
         self.config_path.write_text(
-            "modelo: %s\nendpoint: %s\npermitir_endpoint_remoto: false\n"
-            "contexto_max_tokens: 2048\nturnos_literales: 4\ntop_k: 4\n"
-            "incluir_credenciales: false\n" % (model, url), encoding="utf-8")
+            "modelo: %s\nmodelo_embeddings: %s\nendpoint: %s\n"
+            "permitir_endpoint_remoto: false\n"
+            "usar_embeddings: true\ncontexto_max_tokens: 2048\n"
+            "turnos_literales: 4\ntop_k: 3\n"
+            "incluir_credenciales: false\n"
+            % (model, modelo_embeddings, url), encoding="utf-8")
 
     def _env(self):
         env = {
@@ -289,7 +298,9 @@ class MenuTests(CliBase):
         self.assertIn("✔", full)
 
     def test_nueva_resets_and_keeps_index_files(self):
-        p = self.run_cli([], stdin_text="que es nmap\n5\nn\n0\n", server="ok")
+        # Pregunta de resultados: cae a la búsqueda legada y construye index.json.
+        p = self.run_cli([], stdin_text="resultados del informe\n5\nn\n0\n",
+                         server="ok")
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertTrue((self.data / "index.json").is_file())
         summaries = self.data / "summaries"
@@ -308,6 +319,17 @@ class MenuTests(CliBase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("ollama pull", p.stdout)
         self.assertRegex(p.stdout, r"\.md:\d+-\d+")
+
+    def test_menu_open_does_not_build_legacy_index(self):
+        p = self.run_cli([], stdin_text="0\n", server="ok")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertFalse((self.data / "index.json").exists())
+        self.assertTrue((self.data / "fichas_index.json").exists())
+
+    def test_memory_persists_across_cli_runs(self):
+        self.run_cli([], stdin_text="4\n¿qué hace el módulo 03?\n0\n", server="ok")
+        p = self.run_cli([], stdin_text="0\n", server="ok")
+        self.assertIn("He recuperado la conversación anterior", p.stdout)
 
     def test_ctrl_c_during_answer_returns_to_menu(self):
         import threading
@@ -374,6 +396,41 @@ class SubcommandTests(CliBase):
         self.assertIn("qwen2.5:14b no está instalado", proc.stdout)
         self.assertIn("ollama pull qwen2.5:14b", proc.stdout)
 
+    def test_estado_reports_embeddings_and_ficha_index(self):
+        p = self.run_cli(["estado"], server="ok")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("Modelo de embeddings", p.stdout)
+        self.assertIn("Índice de fichas", p.stdout)
+
+    def test_estado_with_corrupt_ficha_index(self):
+        self.data.mkdir(parents=True, exist_ok=True)
+        (self.data / "fichas_index.json").write_text("{no json", encoding="utf-8")
+        p = self.run_cli(["estado"], server="ok")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("Traceback", p.stderr)
+        self.assertIn("Índice de fichas", p.stdout)
+        self.assertIsInstance(
+            json.loads((self.data / "fichas_index.json").read_text(encoding="utf-8")),
+            dict)
+
+    def test_reindexar_builds_ficha_index(self):
+        p = self.run_cli(["reindexar"], server="ok")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("Índice de fichas", p.stdout)
+        self.assertTrue((self.data / "fichas_index.json").exists())
+
+    def test_modelo_shows_both_pulls(self):
+        p = self.run_cli(["modelo"], server="ok")
+        self.assertIn("ollama pull qwen2.5-coder:0.5b", p.stdout)
+        self.assertIn("ollama pull paraphrase-multilingual", p.stdout)
+
+    def test_fichas_regenerates_the_tree(self):
+        p = self.run_cli(["fichas"], server=None)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("Fichas generadas", p.stdout)
+        self.assertTrue((self.fw / "00_Config" / "lib" / "ai" / "fichas"
+                         / "modulos" / "03.md").is_file())
+
     def test_unknown_subcommand_exits_2_with_usage(self):
         p = self.run_cli(["frobnicate"], server=None)
         self.assertEqual(p.returncode, 2)
@@ -389,22 +446,25 @@ class SubcommandTests(CliBase):
         data = self.fw / "09_Automation" / "ai" / "data"
 
         def launch():
+            # Pregunta de resultados: cae a la búsqueda legada (el índice de
+            # fichas no se usa para resultados).
             return subprocess.run(
-                [sys.executable, str(SCRIPT)], input="que es nmap\n0\n",
+                [sys.executable, str(SCRIPT)],
+                input="resultados sobre el informe\n0\n",
                 env=env, capture_output=True, text=True, timeout=40)
 
         p1 = launch()
         self.assertEqual(p1.returncode, 0, p1.stderr)
         self.assertTrue((data / "index.json").is_file())
-        self.assertIn("Preparando el índice", p1.stdout)
+        self.assertIn("Preparando el índice", p1.stderr)
         # Un resumen guardado tampoco invalida ni contamina el índice.
         (data / "summaries").mkdir(exist_ok=True)
         (data / "summaries" / ("%s.md" % SLUG)).write_text(
             "# Resumen\nnmap puerto abierto\n", encoding="utf-8")
         p2 = launch()
         self.assertEqual(p2.returncode, 0, p2.stderr)
-        self.assertNotIn("Preparando el índice", p2.stdout)   # caché reutilizado
-        both = p1.stdout + p2.stdout
+        self.assertNotIn("Preparando el índice", p2.stderr)   # caché reutilizado
+        both = p1.stdout + p1.stderr + p2.stdout + p2.stderr
         self.assertNotIn("09_Automation/ai/data", both)
         self.assertNotIn("index.json", both)
         self.assertNotIn("summaries", both)
