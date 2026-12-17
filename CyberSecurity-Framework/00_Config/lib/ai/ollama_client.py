@@ -147,6 +147,54 @@ class OllamaClient:
             raise OllamaError("Fallo de comunicación con Ollama.")
         return "".join(parts)
 
+    def embed(self, textos, *, timeout=None):
+        """Vectores de ``textos`` vía /api/embed; mismas guardas que chat()."""
+        if isinstance(textos, str):
+            textos = [textos]
+        textos = list(textos)
+        if not textos:
+            return []
+        payload = {"model": self.model, "input": textos}
+        try:
+            r = self._http.post(self.endpoint + "/api/embed", json=payload,
+                                timeout=timeout or min(self.timeout, 60),
+                                allow_redirects=False)
+        except requests.ConnectionError:
+            raise self._no_server()
+        except requests.Timeout:
+            raise OllamaError(
+                "Ollama tardó demasiado en calcular los embeddings (más de %ds)."
+                % (timeout or min(self.timeout, 60)))
+        except requests.RequestException:
+            raise OllamaError("Fallo de comunicación con Ollama.")
+        if 300 <= r.status_code < 400:
+            raise OllamaError(
+                "Ollama intentó redirigir la petición a otra dirección; por "
+                "seguridad no se sigue.")
+        if r.status_code == 404:
+            raise self._no_model()
+        if r.status_code != 200:
+            raise OllamaError("Ollama respondió con un error (HTTP %d)." % r.status_code)
+        try:
+            datos = r.json()
+            filas = datos["embeddings"]
+            if not isinstance(filas, list) or len(filas) != len(textos):
+                raise ValueError
+            salida = []
+            for fila in filas:
+                if not isinstance(fila, list) or not fila:
+                    raise ValueError
+                if not all(isinstance(x, (int, float)) and not isinstance(x, bool)
+                           for x in fila):
+                    raise ValueError
+                salida.append([float(x) for x in fila])
+            if len({len(f) for f in salida}) != 1:
+                raise ValueError
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise OllamaError(
+                "Respuesta inesperada de Ollama al calcular embeddings.")
+        return salida
+
     def unload(self):
         try:
             self._http.post(self.endpoint + "/api/chat",
