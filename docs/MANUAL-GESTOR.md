@@ -68,20 +68,26 @@ Cada script declara sus parámetros en su propia línea `Uso:`, así que el gest
 
 ## Entrada y cancelación
 
-El menú principal, los menús guiados de módulo y los datos que pide cada hoja
-comparten la misma capa de lectura, así que en esas pantallas la entrada se
-comporta igual:
+El menú principal y los menús guiados de módulo comparten la misma capa de
+lectura, y los huecos genéricos de las hojas también. Las herramientas de
+identidad estable (`enum_smb.sh`, `ps_exec.sh`) leen sus datos con una
+lectura simple, sin esa capa, y se comportan como se indica en su caso:
 
 - **`Ctrl+C` no cierra el gestor.** Cancela solo la pregunta en curso: en el
   menú principal lo redibuja; en la lista genérica de scripts de un módulo
   sale de la lista y vuelve al menú que la abrió (el principal, o el menú
   guiado si la lista se abrió desde él); en un menú guiado, `Ctrl+C` en su
   opción principal vuelve al menú principal y en una pregunta secundaria
-  cancela esa acción y redibuja el menú; en los datos de una hoja no ejecuta
-  nada y muestra `⚠ Interrumpido: no se ha ejecutado nada.`
+  cancela esa acción y redibuja el menú. Al pedir los huecos de una hoja por
+  la vía genérica no se ejecuta nada y se muestra
+  `⚠ Interrumpido: no se ha ejecutado nada.`; las herramientas de identidad
+  estable (`enum_smb.sh`, `ps_exec.sh`) no muestran ese mensaje, porque su
+  lectura no usa la capa de interrupción.
 - **`Ctrl+C` mientras corre una hoja externa interrumpe esa ejecución**, y el
-  gestor sigue vivo: muestra el estado con su código (`✖ falló (rc=130)`) y
-  redibuja la lista o el menú sin pedir otro Enter.
+  gestor sigue vivo: muestra el resultado con el código que devolvió la hoja
+  (`✔ completado (rc=0)` o `✖ falló (rc=N)`; `130` solo si la hoja murió por
+  la interrupción, y otro código —incluso `0`— si la hoja atrapó la señal y
+  salió por su cuenta) y redibuja la lista o el menú sin pedir otro Enter.
 - **`!` a solas cancela la acción en curso**, igual que `0` donde el menú
   ofrece ambas. En las confirmaciones (`s/N`) cualquier respuesta que no sea
   afirmativa cuenta como no.
@@ -92,11 +98,15 @@ comporta igual:
 - **El fin de entrada (`EOF`: `Ctrl+D` o una tubería agotada) nunca es una
   respuesta válida.** Se trata como cancelación de esa pregunta: no ejecuta
   nada, las confirmaciones responden «no» y los menús salen por su opción de
-  volver. Solo en el menú principal cierra el gestor, con el aviso
+  volver. En los datos de una hoja se anuncia
+  `Entrada cerrada: no se ha ejecutado nada.`, también en las herramientas
+  estables, cuya lectura simple devuelve ese mismo cierre. Solo en el menú
+  principal el fin de entrada cierra el gestor, con el aviso
   «Entrada cerrada. ¡Hasta luego!».
 - **Los errores de validación repreguntan sin expulsar del menú y sin límite
-  de intentos.** Un hueco obligatorio vacío vuelve a preguntar (solo `!`
-  cancela); a partir del tercer error se avisa una vez de que `!` cancela.
+  de intentos** en los huecos genéricos. Un hueco obligatorio vacío vuelve a
+  preguntar (solo `!` cancela); a partir del tercer error se avisa una vez de
+  que `!` cancela.
 - **Los secretos no se muestran.** Los huecos de contraseña se teclean sin
   eco y nunca se rellenan desde el `Ejemplo:`. Antes de ejecutar, el resumen
   de argumentos sustituye el valor por `[oculto]` cuando lo decide su
@@ -107,9 +117,10 @@ comporta igual:
   `ps_exec.sh`) el resumen lo anuncia directamente como oculto.
 - **Tras ejecutar una hoja** se muestra su estado y su código de salida
   (`✔ completado (rc=0)` o `✖ falló (rc=N)`), precedidos por el resumen de
-  los ficheros nuevos o modificados en `scans/` o en el árbol del módulo
-  (hasta 20, con el símbolo `▪`). Hay una sola pausa por acción; pulsarla
-  vuelve a la lista o al menú que lanzó la hoja.
+  los ficheros nuevos o modificados en `scans/` o en el árbol del módulo,
+  excluidos los de cualquier `lib/` o `tests/` (hasta 20, con el símbolo
+  `▪`). Hay una sola pausa por acción; pulsarla vuelve a la lista o al menú
+  que lanzó la hoja.
 - **`E` repite la última hoja.** La lista genérica muestra `E. Repetir:` solo
   si la última hoja ejecutada pertenece a ese módulo y no es peligrosa ni una
   identidad estable (`ps_exec.sh`, `enum_smb.sh`); al elegirla vuelve a pedir

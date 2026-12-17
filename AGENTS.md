@@ -2,7 +2,8 @@
 
 **Entrada, cancelación y salidas honestas del gestor (Tasks 1–12),
 2026-12-16 — rama local `feat/gestor-entrada-errores` desde `c2d79f0`
-(18 commits `1e20e39..c55096b` más esta nota de cierre), sin merge a
+(18 commits `1e20e39..c55096b` más el cierre documental y su
+corrección de revisión), sin merge a
 `develop` y sin push:** capa de entrada `ui_*` en
 `00_Config/lib/prompt.bash` (`UI_READY`, `ui_ask`, `ui_read_line`,
 `ui_confirm`, `ui_pause`, `ui_reset_interrupt`) que descarta lo tecleado
@@ -41,7 +42,10 @@ stderr; `run_manager_ui` 90 OK con guardas, `run_smoke` 0 fallos,
 192 OK, `run_dependencies` 117 ok/0 fallos, `run_wireless_maintenance`
 11 OK, `run_module_intro` 12 OK y el paquete `test_automation_contract
 + test_module_intro + test_evidence_menu + test_forensics_menu_flow +
-test_reports_evidence_contract` 146 OK. Límites: sin push ni merge, sin
+test_reports_evidence_contract` 146 OK;
+`python3 -m unittest tests.test_manager_ui_input -v` 13 OK y
+`git status --short` solo con los ficheros de la tarea (limpio tras el
+commit). Límites: sin push ni merge, sin
 `tests/run_tests.sh` sobre este checkout, sin red/sudo/hojas reales ni
 datos reales (todo sintético o stubs); `test_cross_documentation`
 (11 errores `FileNotFoundError` en `/source/...`) y `test_cross_local`
