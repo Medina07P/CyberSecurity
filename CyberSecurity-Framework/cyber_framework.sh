@@ -1386,17 +1386,20 @@ for path in json.load(sys.stdin)["archivos"]:
             cat "$err_file"
         fi
     fi
-    # Abrir solo si se puede: hay HTML, xdg-open existe y hay pantalla.
-    # Sin pantalla no se pregunta: la ruta ya quedó impresa en el listado.
-    if [[ -n "$html_file" ]] && command -v xdg-open >/dev/null 2>&1 \
-        && [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
+    # Abrir solo si hay opener: con HTML y xdg-open en PATH se pregunta; sin
+    # opener no se pregunta y la ruta ya quedó impresa en el listado.
+    # DISPLAY/WAYLAND_DISPLAY no deciden aquí: el entorno puede no declararlos
+    # aunque haya un opener usable, y si el opener falla se avisa con la ruta.
+    if [[ -n "$html_file" ]] && command -v xdg-open >/dev/null 2>&1; then
         echo ""
         echo -ne "${BOLD}¿Abrir informe HTML? (s/N): ${NC}"
         local abrir=""
         IFS= read -r abrir || abrir=""
         case "$abrir" in
             s|S|si|Si|SI|sí|Sí)
-                xdg-open "$html_file" 2>/dev/null || true
+                if ! xdg-open "$html_file" 2>/dev/null; then
+                    echo -e "${YELLOW}⚠ No se pudo abrir el navegador; el informe está en: $html_file${NC}"
+                fi
                 ;;
         esac
     fi

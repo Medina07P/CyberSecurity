@@ -439,7 +439,7 @@ class ManagerPtyTests(unittest.TestCase):
         self.assertEqual(session.exit_code(), 0, session.text()[-2000:])
 
     # ── quick_report con motor y python3 de mentira (sin scans reales) ──
-    def _quick_report(self, root, engine_ok, stdin):
+    def _quick_report(self, root, engine_ok, stdin, opener='fail', display=''):
         bindir = root / 'bin'
         bindir.mkdir()
         real_python = shutil.which('python3') or '/usr/bin/python3'
@@ -460,10 +460,24 @@ class ManagerPtyTests(unittest.TestCase):
         python3.chmod(0o755)
         for name, body in (
                 ('clear', '#!/bin/bash\nexit 0\n'),
-                ('whoami', '#!/bin/bash\nprintf "sintetico\\n"\n'),
-                ('xdg-open', '#!/bin/bash\nprintf called > "$XDG_OPEN_MARKER"\nexit 99\n')):
+                ('whoami', '#!/bin/bash\nprintf "sintetico\\n"\n')):
             stub = bindir / name
             stub.write_text(body)
+            stub.chmod(0o755)
+        path_value = str(bindir) + ':' + os.environ['PATH']
+        if opener == 'absent':
+            # PATH sin xdg-open: solo el bindir y los enlaces imprescindibles.
+            for tool in ('bash', 'cat', 'dirname', 'head', 'mktemp', 'rm', 'tr'):
+                found = shutil.which(tool)
+                if found:
+                    (bindir / tool).symlink_to(found)
+            path_value = str(bindir)
+        else:
+            # 'fail': opener que deja marca y sale 99. 'rc1': marca y sale 1.
+            stub = bindir / 'xdg-open'
+            stub.write_text(
+                '#!/bin/bash\nprintf called > "$XDG_OPEN_MARKER"\n'
+                + ('exit 1\n' if opener == 'rc1' else 'exit 99\n'))
             stub.chmod(0o755)
         generator = root / '11_Reports' / 'report_generator.sh'
         generator.write_text('#!/bin/bash\nexec python3 report_engine.py "$@"\n')
@@ -477,11 +491,11 @@ class ManagerPtyTests(unittest.TestCase):
         marker = root / 'opened'
         env = dict(os.environ)
         env.update({
-            'PATH': str(bindir) + ':' + os.environ['PATH'],
+            'PATH': path_value,
             'HOME': str(home),
             'TERM': 'dumb',
             'TMPDIR': str(tmpdir),
-            'DISPLAY': '',
+            'DISPLAY': display,
             'WAYLAND_DISPLAY': '',
             'PYTHONDONTWRITEBYTECODE': '1',
             'STUB_ENGINE_OK': '1' if engine_ok else '0',
@@ -509,16 +523,33 @@ class ManagerPtyTests(unittest.TestCase):
         self.assertFalse(marker.exists())
         self.assertEqual(list(tmpdir.iterdir()), [])
 
-    def test_quick_report_without_display_prints_path(self):
+    def test_quick_report_without_opener_prints_path(self):
+        # Sin opener en PATH no se pregunta, decida lo que decida DISPLAY.
         root = self._stub_framework()
         result, html, marker, tmpdir = self._quick_report(
-            root, engine_ok=True, stdin='1\ns\n\n')
+            root, engine_ok=True, stdin='1\ns\n\n',
+            opener='absent', display=':0.0')
         combined = result.stdout + result.stderr
         self.assertEqual(result.returncode, 0, combined)
         self.assertIn(str(html), result.stdout)
         self.assertIn('Informes escritos en esta ejecución', result.stdout)
         self.assertNotIn('¿Abrir informe HTML?', combined)
-        self.assertFalse(marker.exists(), 'xdg-open invocado sin pantalla')
+        self.assertNotIn('orden no encontrada', combined)
+        self.assertNotIn('command not found', combined)
+        self.assertFalse(marker.exists())
+        self.assertEqual(list(tmpdir.iterdir()), [])
+
+    def test_quick_report_opener_failure_is_reported(self):
+        root = self._stub_framework()
+        result, html, marker, tmpdir = self._quick_report(
+            root, engine_ok=True, stdin='1\ns\n\n',
+            opener='rc1', display=':0.0')
+        combined = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, combined)
+        self.assertTrue(marker.exists(), 'el opener de mentira no fue invocado')
+        self.assertIn('¿Abrir informe HTML?', combined)
+        self.assertIn('No se pudo abrir el navegador', result.stdout)
+        self.assertIn(f'el informe está en: {html}', result.stdout)
         self.assertEqual(list(tmpdir.iterdir()), [])
 
 
