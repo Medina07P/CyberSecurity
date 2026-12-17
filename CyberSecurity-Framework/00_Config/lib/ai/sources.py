@@ -33,6 +33,9 @@ REPORTS_REL = "11_Reports/generated"
 # Directorio de datos del propio asistente (índice y resúmenes). Nunca se indexa:
 # si lo hiciéramos, el índice se ingiere a sí mismo e invalida su propio caché.
 DATA_DIR_REL_PARTS = ("09_Automation", "ai", "data")
+# Fichas del asistente: tienen su propio índice (ficha_index); el índice legado
+# de documentación no debe descubrirlas ni incluirlas en su huella.
+FICHAS_REL_PARTS = ("00_Config", "lib", "ai", "fichas")
 
 
 def slug(target: str) -> str:
@@ -85,6 +88,14 @@ def is_data_path(framework_root, path, exclude=None) -> bool:
         if cand == base or cand.startswith(base + os.sep):
             return True
     return False
+
+
+def is_fichas_path(framework_root, path) -> bool:
+    try:
+        rel = Path(path).relative_to(Path(framework_root)).parts
+    except ValueError:
+        return False
+    return tuple(rel[:len(FICHAS_REL_PARTS)]) == FICHAS_REL_PARTS
 
 
 @dataclass(frozen=True)
@@ -168,6 +179,8 @@ def discover(framework_root: Path, *, include_credentials: bool = False,
         if _brute_path(rel.split("/")):
             continue
         if is_data_path(fw, p, exclude):
+            continue
+        if is_fichas_path(fw, p):
             continue
         cred = credential(rel, p.name)
         if rel.startswith(REPORTS_REL + "/"):

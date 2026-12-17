@@ -301,6 +301,12 @@ class DiscoverExtraTests(Base):
                          ["02_Recon/ok/r.txt", "../scans/nmap/nmap_h.txt"].__class__(
                              sorted(["02_Recon/ok/r.txt", "../scans/nmap/nmap_h.txt"])))
 
+    def test_fichas_dir_not_discovered_as_legacy_doc(self):
+        w(self.fw / "00_Config" / "lib" / "ai" / "fichas" / "modulos" / "03.md",
+          "# Módulo 03\n\nTexto que no debe entrar en el índice legado.\n")
+        rels = {d.path for d in sources.discover(self.fw)}
+        self.assertNotIn("00_Config/lib/ai/fichas/modulos/03.md", rels)
+
     def test_secret_names_excluded_regardless_of_suffix(self):
         names = ["id_rsa", "id_rsa.txt", "ID_ED25519.md", "key.pem", "K.PEM.txt",
                  "server.key", "x.KEY", ".env", ".env.txt", "vault.kdbx", "shadow",
