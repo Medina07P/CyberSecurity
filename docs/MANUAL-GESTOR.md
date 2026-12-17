@@ -716,8 +716,18 @@ informe generado con `R` y la documentación del framework, citando `ruta:línea
 ejecuta nada** y sus borradores de informe requieren revisión humana. Usa Ollama si está
 disponible; si no, funciona en modo determinista. Opciones: 1 entender resultados,
 2 explicar el informe, 3 ayudar a redactarlo, 4 dudas, 5 conversación nueva.
-Necesita objetivo (`T`) y, para 2 y 3, informe (`R`). Guía completa, instalación de
-Ollama y solución de problemas en `docs/ASISTENTE-IA-2026-11-17.md`.
+Necesita objetivo (`T`) y, para 2 y 3, informe (`R`).
+
+Por defecto usa un modelo generador pequeño (`qwen2.5-coder:0.5b`) y responde
+apoyándose en las fichas versionadas de `00_Config/lib/ai/fichas/` (se regeneran con
+`./ai_assistant.py fichas` y se reindexan con `./ai_assistant.py reindexar`). Los
+embeddings (`paraphrase-multilingual` o el más ligero `all-minilm`, activables con
+`usar_embeddings`) son opcionales y mejoran la búsqueda de sinónimos; sin ellos se usa
+BM25 sobre las fichas. La conversación reciente y el resumen se guardan redactados en
+una memoria persistente por objetivo (`09_Automation/ai/data/memoria/<slug>.json`, o
+`sin_objetivo` si no hay objetivo fijado); la opción 5 borra esa memoria (y el resumen
+guardado si no eliges conservarlo). Guía completa, instalación de Ollama, estados de
+embeddings y solución de problemas en `docs/ASISTENTE-IA-2026-11-17.md`.
 
 ---
 
