@@ -84,6 +84,16 @@ class ManagerUiInputTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(res.stdout, '05')
 
+    def test_read_literal_stub_interrupt_returns_130(self):
+        # _prompt_read_literal delega en ui_read_line (con --secret para
+        # CONTRASENA, sin salto manual extra) y devuelve su rc tal cual.
+        res = run(
+            "ui_read_line() { printf 'ARGS<%s>\\n' \"$*\" >&2; return 130; }\n"
+            "_prompt_read_literal CONTRASENA v; printf 'RC=%s\\n' \"$?\"",
+            stdin='x\n')
+        self.assertEqual(res.stdout.strip(), 'RC=130', res.stdout + res.stderr)
+        self.assertEqual(res.stderr, 'ARGS<v --secret>\n', res.stderr)
+
     def test_read_line_keeps_long_and_non_utf8_input(self):
         res = run('ui_read_line v; printf "%s" "${#v}"',
                   stdin=('a' * 10000) + '\n')

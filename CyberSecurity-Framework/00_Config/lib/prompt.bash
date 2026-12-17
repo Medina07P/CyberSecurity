@@ -122,29 +122,35 @@ _prompt_validate() {
 # Literal input boundary: no echo for secrets; no whitespace trimming/splitting.
 # The destination is a caller-local variable (Bash dynamic scope).
 _prompt_read_literal() {
+    # Lee por la capa de entrada: descarta lo tecleado antes del prompt,
+    # --secret cierra la línea en stderr y Ctrl+C devuelve 130 tal cual.
     if [[ "$1" == CONTRASENA ]]; then
-        local read_rc
-        IFS= read -r -s "$2"
-        read_rc=$?
-        printf '\n' >&2
-        return "$read_rc"
+        ui_read_line "$2" --secret
+        return $?
     fi
-    IFS= read -r "$2"
+    ui_read_line "$2"
 }
 
 # Closed SMB/PSExec full-list adapter. Selecting an entry never grants execution.
 # stdout is exclusively argv (one literal field per line), like prompt_for_slots.
 _prompt_stable_tool() {
     local script="$1" rel="$2" choice value line pos name kind type target def identity
+    local rc_read
     local -a out=() slotlines=()
     printf '\n1. Preview sin operación (predeterminado)\n2. Ejecutar con posiciones explícitas\n3. Generar lanzador NUEVO\n0. Cancelar\nModo [1]: ' >&2
-    IFS= read -r choice || return 2
+    rc_read=0
+    ui_read_line choice || rc_read=$?
+    if (( rc_read == 130 )); then return 130; fi
+    if (( rc_read != 0 )); then return 2; fi
     case "$choice" in
         ''|1) printf '%s\n' --preview; return 0 ;;
         0|'!') return 1 ;;
         3)
             printf 'Destino NUEVO fuera del framework (0 o ! cancela): ' >&2
-            _prompt_read_literal FICHERO value || return 2
+            _prompt_read_literal FICHERO value
+            rc_read=$?
+            if (( rc_read == 130 )); then return 130; fi
+            if (( rc_read != 0 )); then return 2; fi
             [[ "$value" != 0 && "$value" != '!' ]] || return 1
             _prompt_universal_ok "$value" || return 1
             printf '%s\n' --generate "$value"
@@ -172,7 +178,10 @@ _prompt_stable_tool() {
             printf '➜ %s (0 o ! cancela): ' "$(_prompt_label "$name" "$type")" >&2
         fi
         value=''
-        _prompt_read_literal "$type" value || return 2
+        _prompt_read_literal "$type" value
+        rc_read=$?
+        if (( rc_read == 130 )); then return 130; fi
+        if (( rc_read != 0 )); then return 2; fi
         [[ "$value" != 0 && "$value" != '!' ]] || return 1
         [[ "$pos" != 1 || -n "$value" ]] || value="$def"
         if [[ -z "$value" && "$kind" == opcional ]]; then
@@ -259,7 +268,12 @@ prompt_for_slots() {
     # ─── Modo manual: el script usa banderas o subcomandos ───
     if [[ "$mode" == "manual" ]]; then
         printf '➜ Escribe los argumentos completos (vacío para cancelar): ' >&2
-        if ! IFS= read -r line; then
+        read_rc=0
+        ui_read_line line || read_rc=$?
+        if (( read_rc == 130 )); then
+            return 130
+        fi
+        if (( read_rc != 0 )); then
             return 2
         fi
         line=$(printf '%s' "$line" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')

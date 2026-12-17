@@ -331,15 +331,20 @@ change_target() {
         printf 'Nuevo objetivo (IP o dominio): '
         # Descarta lo tecleado antes de tiempo.
         [[ ${UI_READY:-0} == 1 ]] && ui_flush_typeahead
-        # Bash solo interrumpe `read` con un SIGINT atrapado en modo POSIX
-        # (documentado desde Bash 4.2); se activa solo durante la lectura y se
-        # restaura el estado previo.
-        posix_prev=0
-        [[ -o posix ]] && posix_prev=1
-        set -o posix
-        IFS= read -r nuevo
-        rc_read=$?
-        (( posix_prev )) || set +o posix
+        if [[ ${UI_READY:-0} == 1 ]]; then
+            rc_read=0
+            ui_read_line nuevo || rc_read=$?
+        else
+            # Bash solo interrumpe `read` con un SIGINT atrapado en modo POSIX
+            # (documentado desde Bash 4.2); se activa solo durante la lectura y se
+            # restaura el estado previo.
+            posix_prev=0
+            [[ -o posix ]] && posix_prev=1
+            set -o posix
+            IFS= read -r nuevo
+            rc_read=$?
+            (( posix_prev )) || set +o posix
+        fi
         if (( rc_read > 128 )); then
             ui_reset_interrupt
             return 0
@@ -758,6 +763,12 @@ execute_script() {
 
     echo -e "\n${DIM}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
     UI_LAST_RC=$rc_run
+    if [[ $rc_run -eq 130 ]] && declare -F ui_interrupted >/dev/null 2>&1 && ui_interrupted; then
+        UI_LAST_STATUS=interrupt
+        echo -e "${YELLOW}⚠ Interrumpido por el usuario${NC}"
+        if declare -F ui_reset_interrupt >/dev/null 2>&1; then ui_reset_interrupt; fi
+        return 130
+    fi
     if [[ $rc_run -eq 0 ]]; then
         UI_LAST_STATUS=ok
         echo -e "${GREEN}✔ completado (rc=0)${NC}"
@@ -1268,7 +1279,7 @@ full_workflow() {
 # ─── Informe rápido (acción R) ──────────────────────────────
 
 quick_report() {
-    local eleccion tipo cliente auditor target per_file
+    local eleccion tipo cliente auditor target per_file rc_read
     local save_cliente=0 save_auditor=0
     local result rc html_file='' f err_file=''
     local -a report_files=()
@@ -1285,7 +1296,17 @@ quick_report() {
     echo -e "  ${GREEN}0${NC}) Volver al menú principal"
     echo ""
     echo -ne "${BOLD}➜ Elige tipo de informe [0-3]: ${NC}"
-    if ! IFS= read -r eleccion; then
+    rc_read=0
+    if [[ ${UI_READY:-0} == 1 ]]; then
+        ui_read_line eleccion || rc_read=$?
+    else
+        IFS= read -r eleccion || rc_read=$?
+    fi
+    if (( rc_read == 130 )); then
+        ui_reset_interrupt
+        return 0
+    fi
+    if (( rc_read != 0 )); then
         return 0
     fi
 
@@ -1309,7 +1330,19 @@ quick_report() {
     if [[ -z "$cliente" ]]; then
         echo ""
         echo -ne "${BOLD}➜ Nombre del cliente (Enter = vacío): ${NC}"
-        IFS= read -r cliente || return 0
+        rc_read=0
+        if [[ ${UI_READY:-0} == 1 ]]; then
+            ui_read_line cliente || rc_read=$?
+        else
+            IFS= read -r cliente || rc_read=$?
+        fi
+        if (( rc_read == 130 )); then
+            ui_reset_interrupt
+            return 0
+        fi
+        if (( rc_read != 0 )); then
+            return 0
+        fi
         if [[ -n "$cliente" ]]; then
             save_cliente=1
         fi
@@ -1318,7 +1351,19 @@ quick_report() {
     if [[ -z "$auditor" ]]; then
         echo ""
         echo -ne "${BOLD}➜ Nombre del auditor (Enter = $(whoami)): ${NC}"
-        IFS= read -r auditor || return 0
+        rc_read=0
+        if [[ ${UI_READY:-0} == 1 ]]; then
+            ui_read_line auditor || rc_read=$?
+        else
+            IFS= read -r auditor || rc_read=$?
+        fi
+        if (( rc_read == 130 )); then
+            ui_reset_interrupt
+            return 0
+        fi
+        if (( rc_read != 0 )); then
+            return 0
+        fi
         if [[ -z "$auditor" ]]; then
             auditor="$(whoami)"
         fi
@@ -1394,7 +1439,15 @@ for path in json.load(sys.stdin)["archivos"]:
         echo ""
         echo -ne "${BOLD}¿Abrir informe HTML? (s/N): ${NC}"
         local abrir=""
-        IFS= read -r abrir || abrir=""
+        rc_read=0
+        if [[ ${UI_READY:-0} == 1 ]]; then
+            ui_read_line abrir || rc_read=$?
+        else
+            IFS= read -r abrir || rc_read=$?
+        fi
+        if (( rc_read != 0 )); then
+            abrir=""
+        fi
         case "$abrir" in
             s|S|si|Si|SI|sí|Sí)
                 if ! xdg-open "$html_file" 2>/dev/null; then
@@ -1556,7 +1609,7 @@ print(f"{len(datos)} herramientas · {con_claves} con claves · {sin_claves} sin
 # Lista numerada; el nombre elegido queda en KEYS_ELECCION (vacío si no hay)
 keys_elegir_herramienta() {
     local -a herramientas=(theharvester shodan h8mail amass recon-ng spiderfoot)
-    local i numero
+    local i numero rc_read
     KEYS_ELECCION=""
     for i in "${!herramientas[@]}"; do
         numero=$((i + 1))
@@ -1564,7 +1617,13 @@ keys_elegir_herramienta() {
     done
     echo ""
     echo -ne "${BOLD}➜ Herramienta [1-${#herramientas[@]}, 0 = volver]: ${NC}"
-    if ! IFS= read -r numero; then
+    rc_read=0
+    if [[ ${UI_READY:-0} == 1 ]]; then
+        ui_read_line numero || rc_read=$?
+    else
+        IFS= read -r numero || rc_read=$?
+    fi
+    if (( rc_read != 0 )); then
         return 0
     fi
     case "$numero" in
@@ -1577,7 +1636,7 @@ keys_elegir_herramienta() {
 }
 
 keys_menu() {
-    local eleccion herramienta
+    local eleccion herramienta rc_read
     local volver_a="${1:-menú principal}"
 
     clear_screen
@@ -1595,7 +1654,17 @@ keys_menu() {
     echo -e "  ${DIM}Enter deja la clave como está; '-' la borra.${NC}"
     echo ""
     echo -ne "${BOLD}➜ Elige una opción [0-5]: ${NC}"
-    if ! IFS= read -r eleccion; then
+    rc_read=0
+    if [[ ${UI_READY:-0} == 1 ]]; then
+        ui_read_line eleccion || rc_read=$?
+    else
+        IFS= read -r eleccion || rc_read=$?
+    fi
+    if (( rc_read == 130 )); then
+        ui_reset_interrupt
+        return 0
+    fi
+    if (( rc_read != 0 )); then
         return 0
     fi
 
@@ -1642,7 +1711,7 @@ keys_menu() {
 
 dependencies_menu() {
     local -a faltan
-    local eleccion seleccion i idx
+    local eleccion seleccion i idx rc_read
     local -a elegidos
     local fallo=0
 
@@ -1666,7 +1735,17 @@ dependencies_menu() {
     echo -e "  ${GREEN}0${NC}) Volver al menú principal"
     echo ""
     echo -ne "${BOLD}➜ Elige una opción [0-2]: ${NC}"
-    if ! IFS= read -r eleccion; then
+    rc_read=0
+    if [[ ${UI_READY:-0} == 1 ]]; then
+        ui_read_line eleccion || rc_read=$?
+    else
+        IFS= read -r eleccion || rc_read=$?
+    fi
+    if (( rc_read == 130 )); then
+        ui_reset_interrupt
+        return 0
+    fi
+    if (( rc_read != 0 )); then
         return 0
     fi
     case "$eleccion" in
@@ -1676,7 +1755,13 @@ dependencies_menu() {
                 echo -e "${DIM}Nada que instalar.${NC}"; pause; return 0
             fi
             echo -ne "${BOLD}➜ Números a instalar (espacio entre varios, 'todas', 0 o ! cancela): ${NC}"
-            if ! IFS= read -r seleccion || [[ "$seleccion" == '0' || "$seleccion" == '!' || -z "$seleccion" ]]; then
+            rc_read=0
+            if [[ ${UI_READY:-0} == 1 ]]; then
+                ui_read_line seleccion || rc_read=$?
+            else
+                IFS= read -r seleccion || rc_read=$?
+            fi
+            if (( rc_read != 0 )) || [[ "$seleccion" == '0' || "$seleccion" == '!' || -z "$seleccion" ]]; then
                 pause; return 0
             fi
             local resuelto rc_resuelto
@@ -1703,7 +1788,13 @@ dependencies_menu() {
                 printf '  %d) %s (%s)\n' "$((i + 1))" "${extra[$i]}" "${DEPENDENCIES_NO_APT[${extra[$i]}]}"
             done
             echo -ne "${BOLD}➜ Números a instalar (espacio entre varios, 'todas', 0 o ! cancela): ${NC}"
-            if ! IFS= read -r seleccion || [[ "$seleccion" == '0' || "$seleccion" == '!' || -z "$seleccion" ]]; then
+            rc_read=0
+            if [[ ${UI_READY:-0} == 1 ]]; then
+                ui_read_line seleccion || rc_read=$?
+            else
+                IFS= read -r seleccion || rc_read=$?
+            fi
+            if (( rc_read != 0 )) || [[ "$seleccion" == '0' || "$seleccion" == '!' || -z "$seleccion" ]]; then
                 pause; return 0
             fi
             local resuelto_extra rc_resuelto_extra
@@ -1745,12 +1836,17 @@ main() {
 
         # Descarta lo tecleado mientras se dibujaba el menú.
         [[ ${UI_READY:-0} == 1 ]] && ui_flush_typeahead
-        # Modo POSIX solo durante la lectura: es lo que hace que un SIGINT
-        # atrapado corte `read` con 128+2 (ver run_module_scripts).
-        set -o posix
-        IFS= read -r choice
-        rc_read=$?
-        set +o posix
+        if [[ ${UI_READY:-0} == 1 ]]; then
+            rc_read=0
+            ui_read_line choice || rc_read=$?
+        else
+            # Modo POSIX solo durante la lectura: es lo que hace que un SIGINT
+            # atrapado corte `read` con 128+2 (ver run_module_scripts).
+            set -o posix
+            IFS= read -r choice
+            rc_read=$?
+            set +o posix
+        fi
         if (( rc_read > 128 )); then
             # Ctrl+C: se cancela la selección y el menú se redibuja.
             ui_reset_interrupt

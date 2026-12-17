@@ -552,6 +552,190 @@ class ManagerPtyTests(unittest.TestCase):
         self.assertIn(f'el informe está en: {html}', result.stdout)
         self.assertEqual(list(tmpdir.iterdir()), [])
 
+    # ── Ctrl+C durante una hoja: estado interrupt, sin pausa ──
+    def test_ctrl_c_during_leaf_reports_interrupt(self):
+        root = Path(tempfile.mkdtemp(prefix='manager-pty-'))
+        self.addCleanup(shutil.rmtree, root, True)
+        shutil.copy2(FW / 'cyber_framework.sh', root / 'cyber_framework.sh')
+        shutil.copytree(FW / '00_Config' / 'lib', root / '00_Config' / 'lib')
+        scripts = root / '00_Config' / 'scripts'
+        scripts.mkdir(parents=True)
+        lento = scripts / 'lento.sh'
+        # sleep como último comando: al morir por SIGINT la hoja sale 130.
+        lento.write_text('#!/bin/bash\nsleep 30\n')
+        lento.chmod(0o755)
+
+        session = self.spawn(['bash', './cyber_framework.sh'], cwd=root)
+        self.assertTrue(session.wait_for('Selecciona un módulo', timeout=20),
+                        session.text()[-2000:])
+        session.send_after_prompt('00\n')
+        self.assertTrue(session.wait_for('Selecciona un script', timeout=20),
+                        session.text()[-2000:])
+        session.send_after_prompt('1\n')
+        self.assertTrue(session.wait_for('Ejecutando', timeout=20),
+                        session.text()[-2000:])
+        # Espera a que la hoja esté realmente en ejecución antes de la señal:
+        # si llega durante el lanzamiento, sleep ni siquiera ha nacido.
+        time.sleep(1.0)
+        start = len(session.data)
+        session.send('\x03')
+        self.assertTrue(
+            session.wait_for('Interrumpido por el usuario', start=start, timeout=20),
+            session.text()[-3000:])
+        self.assertTrue(session.wait_for('Selecciona un script', start=start, timeout=20),
+                        session.text()[-3000:])
+        segment = session.data[start:].decode('utf-8', 'replace')
+        self.assertIn('Interrumpido por el usuario', segment, segment)
+        self.assertNotIn('falló', segment, segment)
+        self.assertNotIn('Presiona Enter', segment, segment)
+        self.assertIsNone(session.poll(), 'el gestor murió con Ctrl+C en la hoja')
+        session.send_after_prompt('0\n')
+        self.assertTrue(session.wait_for('Selecciona un módulo', start=start, timeout=20),
+                        session.text()[-2000:])
+        session.send_after_prompt('Q\n')
+        self.assertEqual(session.exit_code(), 0, session.text()[-2000:])
+
+    # ── Ctrl+C en _prompt_read_literal / _prompt_stable_tool ──
+    def test_read_literal_returns_130_on_interrupt(self):
+        lib = FW / '00_Config' / 'lib' / 'prompt.bash'
+        session = self.spawn(
+            ['bash', '-c',
+             f'source "$1" || exit 91; ui_install_int_trap; '
+             'printf "Valor: " >&2; _prompt_read_literal TEXTO v; '
+             'printf "RC=%s\\n" "$?"',
+             'pty-test', str(lib)],
+            cwd=FW / '00_Config')
+        self.assertTrue(session.wait_for('Valor: ', timeout=10),
+                        session.text()[-2000:])
+        session.send_after_prompt('\x03')
+        status = session.wait(timeout=10)
+        self.assertIsNotNone(status, session.text()[-2000:])
+        self.assertFalse(os.WIFSIGNALED(status),
+                         'el shell murió por señal: ' + session.text()[-2000:])
+        self.assertIn('RC=130', session.text(), session.text()[-2000:])
+
+        session = self.spawn(
+            ['bash', '-c',
+             f'source "$1" || exit 91; ui_install_int_trap; '
+             '_prompt_stable_tool x.sh x.sh; printf "RC=%s\\n" "$?"',
+             'pty-test', str(lib)],
+            cwd=FW / '00_Config')
+        self.assertTrue(session.wait_for('Modo [1]:', timeout=10),
+                        session.text()[-2000:])
+        session.send_after_prompt('\x03')
+        status = session.wait(timeout=10)
+        self.assertIsNotNone(status, session.text()[-2000:])
+        self.assertFalse(os.WIFSIGNALED(status),
+                         'el shell murió por señal: ' + session.text()[-2000:])
+        self.assertIn('RC=130', session.text(), session.text()[-2000:])
+
+    # ── Ctrl+C en el modo manual de prompt_for_slots ────────
+    def test_manual_mode_interrupt_is_130_not_eof(self):
+        root = Path(tempfile.mkdtemp(prefix='manager-pty-'))
+        self.addCleanup(shutil.rmtree, root, True)
+        script = root / 'x.sh'
+        script.write_text('#!/bin/bash\n# Uso: ./x.sh --flag <TEXTO>\nexit 0\n')
+        script.chmod(0o755)
+        lib = FW / '00_Config' / 'lib' / 'prompt.bash'
+        session = self.spawn(
+            ['bash', '-c',
+             f'source "$1" || exit 91; ui_install_int_trap; '
+             'prompt_for_slots "$2" "x.sh" >/dev/null; printf "RC=%s\\n" "$?"',
+             'pty-test', str(lib), str(script)],
+            cwd=root)
+        self.assertTrue(session.wait_for('Escribe los argumentos completos', timeout=10),
+                        session.text()[-2000:])
+        session.send_after_prompt('\x03')
+        status = session.wait(timeout=10)
+        self.assertIsNotNone(status, session.text()[-2000:])
+        self.assertFalse(os.WIFSIGNALED(status),
+                         'el shell murió por señal: ' + session.text()[-2000:])
+        self.assertIn('RC=130', session.text(), session.text()[-2000:])
+        self.assertNotIn('RC=2', session.text(), session.text()[-2000:])
+
+    # ── quick_report: EOF e interrupción no generan ni guardan ──
+    def test_quick_report_eof_and_interrupt_do_not_open_nor_save(self):
+        root = self._stub_framework()
+        bindir = root / 'bin'
+        bindir.mkdir()
+        for name, body in (
+                ('clear', '#!/bin/bash\nexit 0\n'),
+                ('whoami', '#!/bin/bash\nprintf "sintetico\\n"\n')):
+            stub = bindir / name
+            stub.write_text(body)
+            stub.chmod(0o755)
+        home = root / 'home'
+        home.mkdir(exist_ok=True)
+        profile = root / 'profile' / '.report_profile'
+        profile.parent.mkdir()
+        runner = root / 'run_quick.sh'
+        runner.write_text(
+            '#!/bin/bash\n'
+            + f'export PATH="{bindir}:$PATH"\n'
+            + f'export HOME="{home}"\n'
+            + f'export REPORT_PROFILE_FILE="{profile}"\n'
+            + f'source "{root}/cyber_framework.sh" || exit 91\n'
+            + 'quick_report\n'
+            + 'printf "RC=%s\\n" "$?"\n')
+        runner.chmod(0o755)
+
+        # EOF por tubería: return 0 sin generar (comportamiento previo).
+        eof = subprocess.run(['/bin/bash', str(runner)], input='',
+                             text=True, capture_output=True, cwd=str(root), timeout=30)
+        self.assertEqual(eof.returncode, 0, eof.stdout + eof.stderr)
+        self.assertIn('RC=0', eof.stdout, eof.stdout + eof.stderr)
+        self.assertNotIn('Generando informe', eof.stdout + eof.stderr)
+        self.assertFalse(profile.exists())
+
+        # Ctrl+C en el prompt de tipo de informe (PTY, vía el menú R: el trap
+        # lo instala main): vuelve al menú principal sin generar ni guardar.
+        session = self.spawn(['bash', './cyber_framework.sh'], cwd=root)
+        self.assertTrue(session.wait_for('Selecciona un módulo', timeout=20),
+                        session.text()[-2000:])
+        session.send_after_prompt('R\n')
+        self.assertTrue(session.wait_for('Elige tipo de informe', timeout=20),
+                        session.text()[-2000:])
+        start = len(session.data)
+        session.send_after_prompt('\x03')
+        self.assertTrue(session.wait_for('Selecciona un módulo', start=start, timeout=20),
+                        session.text()[-2000:])
+        self.assertIsNone(session.poll(), 'el gestor murió con Ctrl+C en R')
+        self.assertNotIn('Generando informe', session.text(), session.text()[-2000:])
+        self.assertFalse(profile.exists())
+        self.assertFalse((root / '11_Reports' / '.report_profile').exists())
+        session.send_after_prompt('Q\n')
+        self.assertEqual(session.exit_code(), 0, session.text()[-2000:])
+
+    # ── Ctrl+C en el menú principal: redibuja y Q sale ──────
+    def test_main_ctrl_c_redraws(self):
+        session = self.spawn(['bash', './cyber_framework.sh'])
+        self.assertTrue(session.wait_for('Selecciona un módulo', timeout=20),
+                        session.text()[-2000:])
+        start = len(session.data)
+        session.send_after_prompt('\x03')
+        self.assertTrue(session.wait_for('Selecciona un módulo', start=start, timeout=20),
+                        session.text()[-2000:])
+        self.assertIsNone(session.poll(), 'el gestor murió con Ctrl+C')
+        session.send_after_prompt('Q\n')
+        self.assertEqual(session.exit_code(), 0, session.text()[-2000:])
+
+    # ── Ctrl+C en la elección de K: vuelve al menú ──────────
+    def test_keys_menu_ctrl_c_returns_to_menu(self):
+        root = self._stub_framework()
+        session = self.spawn(['bash', './cyber_framework.sh'], cwd=root)
+        self.assertTrue(session.wait_for('Selecciona un módulo', timeout=20),
+                        session.text()[-2000:])
+        session.send_after_prompt('K\n')
+        self.assertTrue(session.wait_for('Elige una opción', timeout=20),
+                        session.text()[-2000:])
+        start = len(session.data)
+        session.send_after_prompt('\x03')
+        self.assertTrue(session.wait_for('Selecciona un módulo', start=start, timeout=20),
+                        session.text()[-2000:])
+        self.assertIsNone(session.poll(), 'el gestor murió con Ctrl+C en K')
+        session.send_after_prompt('Q\n')
+        self.assertEqual(session.exit_code(), 0, session.text()[-2000:])
+
 
 if __name__ == '__main__':
     unittest.main()

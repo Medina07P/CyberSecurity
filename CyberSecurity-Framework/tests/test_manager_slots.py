@@ -108,6 +108,12 @@ class ManagerSlotsTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout, 'https://example.com/x\n', r.stdout)
 
+    def test_manual_mode_stub_interrupt_is_130(self):
+        # Modo manual con ui_read_line devolviendo 130: retorno 130, no 2 (EOF).
+        r = self.run_slots('Uso: ./x.sh --flag <TEXTO>', '',
+                           stub='ui_read_line() { return 130; }\n')
+        self.assertEqual(r.returncode, 130, r.stderr)
+
     def test_interrupt_propagates_130(self):
         r = self.run_slots('Uso: ./x.sh <TEXTO>', 'hola\n',
                            stub='ui_read_line() { return 130; }\n')

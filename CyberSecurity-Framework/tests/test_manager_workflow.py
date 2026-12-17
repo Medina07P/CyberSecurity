@@ -188,6 +188,64 @@ execute_script() {
         continuar = [q for q in asked if 'Continuar con la siguiente fase' in q]
         self.assertEqual(continuar, [], asked)  # no se pregunta para continuar
 
+    def test_full_workflow_interrupt_does_not_ask_continue(self):
+        (self.fw / '00_Config').mkdir()
+        (self.fw / '00_Config' / 'run_all_config.sh').write_text('#!/bin/bash\nexit 0\n')
+        ask_stub = ASK_DISTINGUISH.format(continuar=1)
+        exec_stub = """\
+execute_script() {
+    printf '%s\\n' "$1" >> "$CALLS"
+    UI_LAST_STATUS=interrupt; UI_LAST_RC=130
+    return 130
+}
+"""
+        r = self._run_workflow(ask_stub, exec_stub)
+        self.assertEqual(marker(r.stdout, '__CALL_RC'), '1', r.stdout + r.stderr)
+        self.assertNotIn('Flujo de auditoría completado', r.stdout, r.stdout + r.stderr)
+        self.assertIn('interrumpido en 00_Config', r.stdout, r.stdout + r.stderr)
+        called = self.calls.read_text().splitlines() if self.calls.exists() else []
+        self.assertEqual(len(called), 1, called)  # solo se invoca 1 fase
+        asked = self.ask_calls.read_text().splitlines() if self.ask_calls.exists() else []
+        continuar = [q for q in asked if 'Continuar con la siguiente fase' in q]
+        self.assertEqual(continuar, [], asked)  # no se pregunta «¿Continuar?»
+
+    def test_evidence_executor_interrupt_sets_status(self):
+        def setup(fw):
+            d = fw / '10_Evidence'
+            d.mkdir(parents=True)
+            leaf = d / 'evidence_manager.sh'
+            leaf.write_text('#!/bin/bash\nexit 130\n')
+            leaf.chmod(0o755)
+        r = self._run_executor(
+            LIB / 'evidence_menu.bash', 'UI_INTERRUPTED=1\n',
+            'evidence_execute_script 10_Evidence/evidence_manager.sh 10_Evidence --prepared --list',
+            setup=setup)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(marker(r.stdout, '__CALL_RC'), '130', r.stdout + r.stderr)
+        self.assertEqual(marker(r.stdout, '__STATUS'), 'interrupt', r.stdout + r.stderr)
+        self.assertEqual(marker(r.stdout, '__RC'), '130', r.stdout + r.stderr)
+        self.assertIn('Interrumpido por el usuario', r.stderr, r.stdout + r.stderr)
+        self.assertNotIn('Acción no completada', r.stderr, r.stdout + r.stderr)
+
+    def test_forensics_executor_interrupt_sets_status(self):
+        def setup(fw):
+            d = fw / '08_Forensics'
+            d.mkdir(parents=True)
+            leaf = d / 'requirements.sh'
+            leaf.write_text('#!/bin/bash\nexit 130\n')
+            leaf.chmod(0o755)
+        r = self._run_executor(
+            LIB / 'forensics_menu.bash',
+            f'source {shlex.quote(str(LIB / "params.bash"))}\nUI_INTERRUPTED=1\n',
+            'forensics_execute_script 08_Forensics/requirements.sh 08_Forensics --prepared --check',
+            setup=setup)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(marker(r.stdout, '__CALL_RC'), '130', r.stdout + r.stderr)
+        self.assertEqual(marker(r.stdout, '__STATUS'), 'interrupt', r.stdout + r.stderr)
+        self.assertEqual(marker(r.stdout, '__RC'), '130', r.stdout + r.stderr)
+        self.assertIn('Interrumpido por el usuario', r.stderr, r.stdout + r.stderr)
+        self.assertNotIn('Acción no completada', r.stderr, r.stdout + r.stderr)
+
     def test_full_workflow_all_ok_returns_0(self):
         for phase, run_all in NINE_PHASES:
             d = self.fw / phase

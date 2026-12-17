@@ -172,6 +172,13 @@ evidence_execute_script() {
     printf 'Acción de evidencia: %s (argumentos privados).\n' "${path##*/}" >&2
     bash "$FRAMEWORK_DIR/$path" "${EVIDENCE_ARGS[@]}"
     status=$?
+    if (( status == 130 )) && declare -F ui_interrupted >/dev/null 2>&1 && ui_interrupted; then
+        UI_LAST_RC=130
+        UI_LAST_STATUS=interrupt
+        printf 'Interrumpido por el usuario\n' >&2
+        if declare -F ui_reset_interrupt >/dev/null 2>&1; then ui_reset_interrupt; fi
+        return 130
+    fi
     (( status == 0 )) || printf 'Acción no completada; rc=%d. Consulte diagnósticos privados.\n' "$status" >&2
     UI_LAST_RC=$status
     if (( status == 0 )); then UI_LAST_STATUS=ok; else UI_LAST_STATUS=fail; fi

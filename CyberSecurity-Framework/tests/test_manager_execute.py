@@ -26,6 +26,8 @@ script_arguments_summary() {{ :; }}
 ask_confirm() {{ return 0; }}
 pause() {{ printf 'PAUSE\\n'; }}
 prompt_for_slots() {{ printf '%s\\n' "${{SLOT_VALUE:-}}"; return "${{SLOT_RC:-0}}"; }}
+ui_interrupted() {{ [[ "${{UI_INTERRUPTED:-0}}" != 0 ]]; }}
+ui_reset_interrupt() {{ UI_INTERRUPTED=0; }}
 """
 
 EPILOGUE = """
@@ -146,6 +148,29 @@ class ManagerExecuteTests(unittest.TestCase):
         self.assertEqual(marker(r.stdout, '__STATUS'), 'interrupt')
         self.assertEqual(marker(r.stdout, '__CALL_RC'), '130')
         self.assertNotIn('PAUSE', r.stdout)
+
+    def test_leaf_130_with_pending_interrupt_reports_interrupt(self):
+        # Ctrl+C durante la hoja: rc 130 con interrupción pendiente →
+        # estado interrupt, mensaje propio, retorno 130 y sin pausa.
+        h = harness(self.tmp, '#!/bin/bash\nexit 130\n', 'int.sh')
+        r = h.run_leaf('int.sh', env={'UI_INTERRUPTED': '1'})
+        self.assertEqual(r.returncode, 130, r.stderr)
+        self.assertEqual(marker(r.stdout, '__STATUS'), 'interrupt')
+        self.assertEqual(marker(r.stdout, '__RC'), '130')
+        self.assertEqual(marker(r.stdout, '__CALL_RC'), '130')
+        self.assertIn('Interrumpido por el usuario', r.stdout)
+        self.assertNotIn('falló', r.stdout)
+        self.assertNotIn('PAUSE', r.stdout)
+
+    def test_leaf_130_without_interrupt_stays_fail(self):
+        # rc 130 por salida propia de la hoja: sigue siendo fallo.
+        h = harness(self.tmp, '#!/bin/bash\nexit 130\n', 'fail130.sh')
+        r = h.run_leaf('fail130.sh', env={'UI_INTERRUPTED': '0'})
+        self.assertEqual(r.returncode, 130, r.stderr)
+        self.assertEqual(marker(r.stdout, '__STATUS'), 'fail')
+        self.assertEqual(marker(r.stdout, '__RC'), '130')
+        self.assertIn('✖ falló', r.stdout)
+        self.assertEqual(r.stdout.count('PAUSE'), 1, r.stdout)
 
     # ─── Transporte ─────────────────────────────────────────
     def test_ps1_without_pwsh_reports_127_and_keeps_stderr(self):
