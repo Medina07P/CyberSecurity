@@ -3,6 +3,7 @@
 Aisladas: las pruebas de piezas usan árboles sintéticos en un temporal; la
 cobertura se contrasta contra el árbol y `MENU-OPCIONES.md` vivos.
 """
+import os
 import re
 import sys
 import tempfile
@@ -50,6 +51,55 @@ class CoverageTests(unittest.TestCase):
         patron = re.compile(r"(?i)(password|token|api[_-]?key)\s*[:=]\s*\S{8,}")
         for rel, text in ficha_mod.build_all(FW, FW.parent).items():
             self.assertIsNone(patron.search(text), rel)
+
+
+class ModuleIntroCoverageTests(unittest.TestCase):
+    """Cada módulo con intro curada debe llevar ese contenido, no genéricos."""
+
+    CAMPOS = ("Para qué sirve", "Entrada", "Incluye", "Precauciones")
+
+    def test_module_fichas_use_real_intro_content(self):
+        intro = ficha_mod.parse_module_intro(
+            (FW / "00_Config" / "lib" / "module_intro.bash").read_text(
+                encoding="utf-8"))
+        self.assertEqual(len(intro), 14)
+        fichas = ficha_mod.build_all(FW, FW.parent)
+        for key, _, _ in modules_mod.MODULES:
+            folder = ficha_mod._module_folder(FW, key)
+            lines = intro.get(folder, [])
+            self.assertTrue(lines, "sin intro para %s (%s)" % (key, folder))
+            campos = {}
+            for line in lines:
+                for campo in self.CAMPOS:
+                    prefix = campo + ":"
+                    if line.startswith(prefix):
+                        campos.setdefault(campo, line[len(prefix):].strip())
+            self.assertEqual(set(campos), set(self.CAMPOS), key)
+            texto = fichas[ficha_mod.module_file(key)]
+            for campo, valor in campos.items():
+                self.assertTrue(valor, "%s: campo vacío %s" % (key, campo))
+                self.assertIn("%s: %s" % (campo, valor), texto,
+                              "%s: %s genérico o ausente" % (key, campo))
+
+
+class CommittedFichasTests(unittest.TestCase):
+    """Las fichas versionadas no deben quedar obsoletas respecto al generador."""
+
+    def test_committed_fichas_match_generator(self):
+        esperadas = ficha_mod.build_all(FW, FW.parent)
+        base = ficha_mod.fichas_dir(FW)
+        en_disco = set()
+        for root, dirs, files in os.walk(base, followlinks=False):
+            dirs[:] = sorted(d for d in dirs if not (Path(root) / d).is_symlink())
+            for name in files:
+                if name.endswith(".md"):
+                    en_disco.add((Path(root) / name).relative_to(base).as_posix())
+        self.assertEqual(en_disco, set(esperadas))
+        for rel, contenido in esperadas.items():
+            normalizado = contenido if contenido.endswith("\n") else contenido + "\n"
+            self.assertEqual(
+                (base / rel).read_text(encoding="utf-8"), normalizado,
+                "%s desactualizada; ejecuta fichas.write_all" % rel)
 
 
 class PieceTests(unittest.TestCase):

@@ -27,8 +27,8 @@ _OPTION_MODULE_MAP = {
     "principal": "principal", "99": "todos",
 }
 _SAFE_CHARS = re.compile(r"[^A-Za-z0-9._-]")
-_MODULE_OPEN_RE = re.compile(r"^\s*(\d\d_[A-Za-z]+)\)")
-_INTRO_LINE_RE = re.compile(r"^\s*'((?:[^'\\]|\\.)*)'\s*\\?$")
+_MODULE_OPEN_RE = re.compile(r"^\s*(\d\d_[A-Za-z0-9_]+)\)")
+_INTRO_LINE_RE = re.compile(r"^\s*'([^']*)'\s*\\?$")
 _USO_RE = re.compile(r"""^[ \t#"]*Uso:[ \t]*(.+?)[ \t]*$""", re.M)
 _EJEMPLO_RE = re.compile(r"""^[ \t#"]*Ejemplo:[ \t]*(.+?)[ \t]*$""", re.M)
 _GENERATOR_RE = re.compile(r"<<\s*'EOF'|cat\s+>")
@@ -127,8 +127,7 @@ def parse_module_intro(text: str) -> Dict[str, List[str]]:
             continue
         match = _INTRO_LINE_RE.match(line)
         if match:
-            raw = re.sub(r"\\(.)", r"\1", match.group(1))
-            bloques[current].append(raw)
+            bloques[current].append(match.group(1))
     return bloques
 
 
