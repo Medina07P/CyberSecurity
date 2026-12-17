@@ -31,10 +31,11 @@ from . import sources
 from .index import Chunk, tokenize
 from .ollama_client import OllamaError
 
-TOP_K = 5
-MAX_FINDINGS = 12          # cuántos hallazgos entran en el contexto del modelo
-FINDING_CHARS = 600        # tope de caracteres por hallazgo en ese contexto
-REPORT_CHARS = 200_000     # tope al leer un informe
+TOP_K = 3
+MAX_FINDINGS = 10          # cuántos hallazgos entran en el contexto del modelo
+FINDING_CHARS = 400        # tope de caracteres por hallazgo en ese contexto
+FINDINGS_TOTAL_CHARS = 4000  # tope total de los hallazgos enviados al modelo
+REPORT_CHARS = 12_000      # tope al leer un informe
 
 # Vocabulario y orden de severidad del motor de informes (11_Reports/lib/model.py).
 SEVERITY_ORDER = {"critica": 0, "alta": 1, "media": 2, "baja": 3, "info": 4}
@@ -44,6 +45,14 @@ _ORDER_LABEL = {0: "crítica", 1: "alta", 2: "media", 3: "baja", 4: "informativa
 REVIEW_NOTICE = ("Esto es un borrador y necesita revisión humana antes de "
                  "entregarse.")
 RESULTS_QUERY = "resultados escaneo servicios puertos vulnerabilidades hallazgos abierto"
+
+_USO = {"modulo", "módulo", "tecla", "opcion", "opción", "script", "hoja",
+        "menu", "menú", "framework", "asistente", "como", "cómo", "donde",
+        "dónde", "sirve", "hace", "funciona"}
+_RESULTADOS = {"resultado", "resultados", "hallazgo", "hallazgos", "informe",
+               "informes", "escaneo", "escaneos", "vulnerabilidad",
+               "vulnerabilidades", "puerto", "puertos", "credencial",
+               "credenciales", "objetivo", "target"}
 
 NO_TARGET = ("No hay objetivo de sesión fijado. Fíjalo con la tecla T en el "
              "menú principal y vuelve a intentarlo.")
@@ -160,6 +169,16 @@ def _fragments_text(chunks: list) -> str:
     return "\n".join(out).rstrip()
 
 
+def _fichas_text(cards: list) -> str:
+    out = ["No hay un modelo de lenguaje disponible. Estas fichas del framework "
+           "son lo más relevante que he encontrado:", ""]
+    for c in cards:
+        out.append("[%s]" % c.cite())
+        out.append(_redact.redact(c.text.strip()))
+        out.append("")
+    return "\n".join(out).rstrip()
+
+
 def _findings_deterministic(target: str, findings: list) -> str:
     out = ["Resultados de «%s», ordenados de más grave a menos grave:" % target, ""]
     for f in findings:
@@ -218,13 +237,19 @@ def _report_deterministic(target: str, text: str) -> str:
 def _findings_chunk(rel: str, slug: Optional[str], findings: list) -> Chunk:
     """Un único fragmento con el contexto acotado de los hallazgos para el modelo."""
     parts = []
+    total = 0
     for f in findings[:MAX_FINDINGS]:
-        block = ("[%s] %s (activo: %s)\n  %s\n  Recomendación: %s" % (
-            f.get("severidad", "?"), f.get("titulo", "(sin título)"),
-            f.get("activo", "?"), f.get("descripcion", ""),
-            f.get("recomendacion", "")))
-        parts.append(block[:FINDING_CHARS])
-    text = _redact.redact("\n\n".join(parts))
+        block = _redact.redact(
+            "[%s] %s (activo: %s)\n  %s\n  Recomendación: %s" % (
+                f.get("severidad", "?"), f.get("titulo", "(sin título)"),
+                f.get("activo", "?"), f.get("descripcion", ""),
+                f.get("recomendacion", "")))[:FINDING_CHARS]
+        extra = len(block) + (2 if parts else 0)
+        if total + extra > FINDINGS_TOTAL_CHARS:
+            break
+        parts.append(block)
+        total += extra
+    text = "\n\n".join(parts)
     n = max(1, text.count("\n") + 1)
     return Chunk(rel, 1, n, text, "informe", slug)
 
@@ -273,14 +298,41 @@ def load_saved_summary(data_dir, slug: Optional[str]) -> Optional[str]:
 
 class Assistant:
     def __init__(self, framework_root, client, index, conversation, target,
-                 *, top_k: int = TOP_K):
+                 *, top_k: int = TOP_K, ficha_index=None, embed_client=None,
+                 index_loader=None):
         self.framework_root = Path(framework_root)
         self.repo = self.framework_root.parent
         self.client = client
-        self.index = index
+        self._index = index
+        self._index_loader = index_loader
+        self._loaded_index = index
+        self.ficha_index = ficha_index
+        self.embed_client = embed_client
         self.conversation = conversation
         self.target = target
         self.top_k = top_k
+
+    def _legacy_index(self):
+        """Índice documental legado bajo demanda: si no se entregó ya, lo pide
+        al loader una sola vez. Sin loader no se construye nada."""
+        if self._loaded_index is None and self._index_loader is not None:
+            loader = self._index_loader
+            self._index_loader = None
+            self._loaded_index = loader()
+        return self._loaded_index
+
+    def _looks_like_results(self, question: str) -> bool:
+        low = question.lower()
+        if self.target and self.target.lower() in low:
+            return True
+        if any(m in low for m in ("mis resultados", "mi informe", "del objetivo",
+                                  "de la sesión", "de la sesion", "encontré",
+                                  "encontre", "salieron", "tengo")):
+            return True
+        terms = set(tokenize(question))
+        if terms & _USO:
+            return False
+        return bool(terms & _RESULTADOS)
 
     @property
     def slug(self) -> Optional[str]:
@@ -399,9 +451,12 @@ class Assistant:
 
     # -- motor compartido ----------------------------------------------------
     def _model(self, question, chunks, srcs, stream_to, *, use_history,
-               deterministic_text):
+               deterministic_text, ficha=False):
         history = self.conversation.messages() if use_history else []
-        msgs = prompts.build_messages(question, chunks, history)
+        if ficha:
+            msgs = prompts.build_ficha_messages(question, chunks, history)
+        else:
+            msgs = prompts.build_messages(question, chunks, history)
         buf = []
 
         def _checked(trozo):
@@ -448,7 +503,19 @@ class Assistant:
         q = _redact.redact(question.strip())
         if _is_greeting(set(tokenize(q))):
             return Answer(_SALUDO_RESPUESTA)
-        chunks = self.index.search(q, k=self.top_k, target=self.slug)
+        if self.ficha_index is not None and not self._looks_like_results(q):
+            cards = self.ficha_index.search(q, k=self.top_k,
+                                            embed_client=self.embed_client)
+            if cards:
+                srcs = _cites(cards)
+                if self.client is None:
+                    return Answer(_fichas_text(cards), sources=srcs)
+                return self._model(q, cards, srcs, stream_to, use_history=True,
+                                   deterministic_text=_fichas_text(cards),
+                                   ficha=True)
+        idx = self._legacy_index()
+        chunks = (idx.search(q, k=self.top_k, target=self.slug)
+                  if idx is not None else [])
         no_basis = ("No encuentro base en la documentación ni en los "
                    "resultados para responder a eso. Prueba a reformular "
                    "la pregunta o fija un objetivo con la tecla T.")
@@ -517,8 +584,10 @@ class Assistant:
                            deterministic_text=det)
 
     def _results_from_scans(self, stream_to) -> Answer:
-        chunks = self.index.search(RESULTS_QUERY, k=self.top_k, target=self.slug,
-                                   kinds={"resultado"})
+        idx = self._legacy_index()
+        chunks = (idx.search(RESULTS_QUERY, k=self.top_k, target=self.slug,
+                             kinds={"resultado"})
+                  if idx is not None else [])
         if not chunks:
             return Answer("Todavía no hay resultados ni informe para «%s». Lanza "
                           "algún escaneo y, cuando termine, pulsa la tecla R para "
@@ -546,18 +615,29 @@ class Assistant:
                 "se ha quedado desactualizado." % self.target))
         text = ""
         try:
-            text = report.read_text(encoding="utf-8", errors="replace")[:REPORT_CHARS]
+            with open(report, "r", encoding="utf-8", errors="replace") as f:
+                text = f.read(REPORT_CHARS + 1)
         except OSError:
             text = ""
+        recortado = len(text) > REPORT_CHARS
+        if recortado:
+            text = text[:REPORT_CHARS]
+        aviso = ("(El informe es largo: se muestra un extracto de los primeros "
+                 "%d caracteres.)" % REPORT_CHARS) if recortado else ""
         rel = self._rel(report)
         det = _report_deterministic(self.target, text)
+        if aviso:
+            det = det + "\n\n" + aviso
         if self.client is None:
             return Answer(det, sources=[rel])
         chunk = Chunk(rel, 1, max(1, text.count("\n") + 1),
                       _redact.redact(text), "informe", self.slug)
         q = "Explícame este informe sin jerga, apartado por apartado."
-        return self._model(q, [chunk], [rel], stream_to, use_history=False,
-                           deterministic_text=det)
+        ans = self._model(q, [chunk], [rel], stream_to, use_history=False,
+                          deterministic_text=det)
+        if aviso and aviso not in ans.text:
+            ans.text = ans.text.rstrip() + "\n\n" + aviso
+        return ans
 
     # -- opción 3: borrador de informe --------------------------------------
     def draft_report(self, kind, stream_to=None) -> Answer:

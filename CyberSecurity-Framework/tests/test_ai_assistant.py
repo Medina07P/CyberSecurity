@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 FW = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(FW / "00_Config" / "lib"))
@@ -596,6 +597,111 @@ class PromptLimitTests(unittest.TestCase):
         msgs = prompts.build_messages("pregunta única", [C()])
         self.assertNotIn("pregunta única", msgs[1]["content"])
         self.assertIn("pregunta única", msgs[-1]["content"])
+
+
+class FakeFichaIndex:
+    def __init__(self, cards):
+        self.cards = cards
+        self.calls = []
+
+    def search(self, query, *, k, embed_client=None):
+        self.calls.append(query)
+        return self.cards[:k]
+
+
+class FichaRoutingTests(unittest.TestCase):
+    def test_framework_question_uses_fichas(self):
+        with tempfile.TemporaryDirectory() as d:
+            fw = build_tree(Path(d))
+            card = SimpleNamespace(
+                text="El módulo 03 escanea puertos.",
+                cite=lambda: "00_Config/lib/ai/fichas/modulos/03.md:1-2")
+            fichas = FakeFichaIndex([card])
+            conv = context.Conversation(max_tokens=2048, literal_turns=4)
+            client = FakeClient()
+            a = asst.Assistant(fw, client, None, conv, TARGET,
+                               ficha_index=fichas)
+            ans = a.ask("¿qué hace el módulo 03?")
+            self.assertTrue(ans.used_model)
+            self.assertEqual(ans.sources,
+                             ["00_Config/lib/ai/fichas/modulos/03.md:1-2"])
+            self.assertIn(prompts.SYSTEM_FICHAS, client.calls[0][0]["content"])
+
+    def test_framework_question_without_model_shows_ficha_text(self):
+        with tempfile.TemporaryDirectory() as d:
+            fw = build_tree(Path(d))
+            card = SimpleNamespace(
+                text="El módulo 03 escanea puertos.",
+                cite=lambda: "00_Config/lib/ai/fichas/modulos/03.md:1-2")
+            a = asst.Assistant(fw, None, None, context.Conversation(2048, 4),
+                               TARGET, ficha_index=FakeFichaIndex([card]))
+            ans = a.ask("¿qué hace el módulo 03?")
+            self.assertFalse(ans.used_model)
+            self.assertIn("módulo 03 escanea puertos", ans.text)
+            self.assertEqual(ans.sources,
+                             ["00_Config/lib/ai/fichas/modulos/03.md:1-2"])
+
+    def test_results_question_uses_legacy(self):
+        with tempfile.TemporaryDirectory() as d:
+            fw = build_tree(Path(d))
+            fichas = FakeFichaIndex([])
+            conv = context.Conversation(max_tokens=2048, literal_turns=4)
+            client = FakeClient()
+            a = asst.Assistant(
+                fw, client, None, conv, TARGET, ficha_index=fichas,
+                index_loader=lambda: index_mod.Index.build(
+                    sources.discover(fw)))
+            ans = a.ask("¿qué hallazgos hay en 10.0.0.5?")
+            self.assertTrue(ans.used_model)
+            self.assertEqual(fichas.calls, [])
+            self.assertIn("ALPHATOKEN", all_text(client))
+
+    def test_usage_word_wins_over_result_word(self):
+        a = asst.Assistant(Path("/tmp"), None, None,
+                           context.Conversation(2048, 4), TARGET,
+                           ficha_index=FakeFichaIndex([]))
+        self.assertFalse(a._looks_like_results(
+            "¿qué opción del menú muestra los resultados?"))
+        self.assertTrue(a._looks_like_results("mis resultados del escaneo"))
+
+    def test_lazy_legacy_index_loader_not_called_for_fichas(self):
+        with tempfile.TemporaryDirectory() as d:
+            fw = build_tree(Path(d))
+            calls = []
+            a = asst.Assistant(
+                fw, FakeClient(), None, context.Conversation(2048, 4), TARGET,
+                ficha_index=FakeFichaIndex([SimpleNamespace(
+                    text="ficha", cite=lambda: "f.md:1-1")]),
+                index_loader=lambda: calls.append(1) or index_mod.Index([]))
+            a.ask("¿qué hace el módulo 03?")
+            self.assertEqual(calls, [])
+
+    def test_report_context_is_capped_with_notice(self):
+        with tempfile.TemporaryDirectory() as d:
+            fw = build_tree(Path(d))
+            write_published_run(fw, findings=FINDINGS,
+                                report="# Informe\n" + ("linea\n" * 5000))
+            a = asst.Assistant(fw, FakeClient(), None,
+                               context.Conversation(2048, 4), TARGET)
+            ans = a.explain_report()
+            self.assertIn("extracto", ans.text.lower())
+            enviado = all_text(a.client)
+            self.assertLessEqual(len(enviado), asst.REPORT_CHARS + 4000)
+
+    def test_findings_context_is_capped(self):
+        with tempfile.TemporaryDirectory() as d:
+            fw = build_tree(Path(d))
+            muchos = {"hallazgos": [dict(FINDINGS["hallazgos"][0],
+                                         titulo="H%d" % i,
+                                         descripcion="d" * 2000)
+                                    for i in range(50)]}
+            write_published_run(fw, findings=muchos)
+            a = asst.Assistant(fw, FakeClient(), None,
+                               context.Conversation(2048, 4), TARGET)
+            a.understand_results()
+            enviado = all_text(a.client)
+            self.assertNotIn("H49", enviado)
+            self.assertLessEqual(len(enviado), asst.FINDINGS_TOTAL_CHARS + 4000)
 
 
 if __name__ == "__main__":
