@@ -2,8 +2,8 @@
 
 **Entrada, cancelación y salidas honestas del gestor (Tasks 1–12),
 2026-12-16 — rama local `feat/gestor-entrada-errores` desde `c2d79f0`
-(18 commits `1e20e39..c55096b` más el cierre documental y su
-corrección de revisión), sin merge a
+(22 commits, con la revisión final de la rama y una ola que corrigió sus
+tres Important en `27ff4dc`), sin merge a
 `develop` y sin push:** capa de entrada `ui_*` en
 `00_Config/lib/prompt.bash` (`UI_READY`, `ui_ask`, `ui_read_line`,
 `ui_confirm`, `ui_pause`, `ui_reset_interrupt`) que descarta lo tecleado
@@ -28,13 +28,19 @@ volviendo a pedir todos los datos, normalización `10#` y filas `D`/`d`/
 `I`/`i`/`E` en `docs/MENU-OPCIONES.md`; fallos honestos en
 `quick_report` (el HTML se abre solo si hay `xdg-open`, y se avisa si
 falla —ruling por el fixture cerrado—), en la línea de claves y en
-`dependencies_menu`. Incluye `tests/__init__.py` (ruling: el paquete
-local debe ganar al `tests` de la instalación de h8mail). Sección
-«Entrada y cancelación» nueva en `docs/MANUAL-GESTOR.md` y tres pruebas
-de documentación en `tests/test_manager_ui_input.py` (13 en total).
+`dependencies_menu`. La revisión final corrigió tres Important: una hoja
+interrumpida por `Ctrl+C` queda como `interrupt` (`return 130`, sin pausa) y
+`_prompt_read_literal`, `_prompt_stable_tool`, el modo manual de
+`prompt_for_slots`, `main`, `change_target`, `quick_report`, `keys_menu` y
+`dependencies_menu` leen por la capa de entrada (con resguardo `UI_READY`
+donde una suite cerrada los ejecuta sin ella). Incluye `tests/__init__.py`
+(ruling: el paquete local debe ganar al `tests` de la instalación de
+h8mail). Sección «Entrada y cancelación» nueva en `docs/MANUAL-GESTOR.md` y
+tres pruebas de documentación en `tests/test_manager_ui_input.py` (14 en
+total).
 Verificación final secuencial desde `CyberSecurity-Framework`:
 `bash -n` de `cyber_framework.sh` y de las 30 `00_Config/lib/*.bash` sin
-stderr; `run_manager_ui` 90 OK con guardas, `run_smoke` 0 fallos,
+stderr; `run_manager_ui` 103 OK con guardas, `run_smoke` 0 fallos,
 `run_e2e` 11/0, `run_config_menu` 19 OK, `run_evidence` 145 GUARD OK,
 `run_keys` 141/0, `run_reports_evidence` GUARD OK, `run_scanners_menu`
 36 OK, `run_enumeration` 39 OK, `run_exploitation` 74 OK,
@@ -43,7 +49,7 @@ stderr; `run_manager_ui` 90 OK con guardas, `run_smoke` 0 fallos,
 11 OK, `run_module_intro` 12 OK y el paquete `test_automation_contract
 + test_module_intro + test_evidence_menu + test_forensics_menu_flow +
 test_reports_evidence_contract` 146 OK;
-`python3 -m unittest tests.test_manager_ui_input -v` 13 OK y
+`python3 -m unittest tests.test_manager_ui_input -v` 14 OK y
 `git status --short` solo con los ficheros de la tarea (limpio tras el
 commit). Límites: sin push ni merge, sin
 `tests/run_tests.sh` sobre este checkout, sin red/sudo/hojas reales ni

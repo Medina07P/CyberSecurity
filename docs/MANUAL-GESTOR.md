@@ -68,26 +68,24 @@ Cada script declara sus parámetros en su propia línea `Uso:`, así que el gest
 
 ## Entrada y cancelación
 
-El menú principal y los menús guiados de módulo comparten la misma capa de
-lectura, y los huecos genéricos de las hojas también. Las herramientas de
-identidad estable (`enum_smb.sh`, `ps_exec.sh`) leen sus datos con una
-lectura simple, sin esa capa, y se comportan como se indica en su caso:
+El menú principal, los menús guiados de módulo, los huecos de las hojas y
+las herramientas de identidad estable (`enum_smb.sh`, `ps_exec.sh`) comparten
+la misma capa de lectura:
 
 - **`Ctrl+C` no cierra el gestor.** Cancela solo la pregunta en curso: en el
   menú principal lo redibuja; en la lista genérica de scripts de un módulo
   sale de la lista y vuelve al menú que la abrió (el principal, o el menú
   guiado si la lista se abrió desde él); en un menú guiado, `Ctrl+C` en su
   opción principal vuelve al menú principal y en una pregunta secundaria
-  cancela esa acción y redibuja el menú. Al pedir los huecos de una hoja por
-  la vía genérica no se ejecuta nada y se muestra
-  `⚠ Interrumpido: no se ha ejecutado nada.`; las herramientas de identidad
-  estable (`enum_smb.sh`, `ps_exec.sh`) no muestran ese mensaje, porque su
-  lectura no usa la capa de interrupción.
+  cancela esa acción y redibuja el menú. Al pedir los datos de una hoja no
+  se ejecuta nada y se muestra `⚠ Interrumpido: no se ha ejecutado nada.`.
 - **`Ctrl+C` mientras corre una hoja externa interrumpe esa ejecución**, y el
-  gestor sigue vivo: muestra el resultado con el código que devolvió la hoja
-  (`✔ completado (rc=0)` o `✖ falló (rc=N)`; `130` solo si la hoja murió por
-  la interrupción, y otro código —incluso `0`— si la hoja atrapó la señal y
-  salió por su cuenta) y redibuja la lista o el menú sin pedir otro Enter.
+  gestor sigue vivo: si la hoja muere por la señal, anuncia
+  `⚠ Interrumpido por el usuario` y redibuja la lista o el menú sin pedir
+  otro Enter (en 08 y 10 el aviso es `Interrumpido por el usuario`, por
+  `stderr`). Si la hoja atrapa la señal y sale por su cuenta, muestra
+  `✔ completado (rc=0)` o `✖ falló (rc=N)` con el código que devolvió y
+  tampoco pide otro Enter.
 - **`!` a solas cancela la acción en curso**, igual que `0` donde el menú
   ofrece ambas. En las confirmaciones (`s/N`) cualquier respuesta que no sea
   afirmativa cuenta como no.
@@ -100,7 +98,7 @@ lectura simple, sin esa capa, y se comportan como se indica en su caso:
   nada, las confirmaciones responden «no» y los menús salen por su opción de
   volver. En los datos de una hoja se anuncia
   `Entrada cerrada: no se ha ejecutado nada.`, también en las herramientas
-  estables, cuya lectura simple devuelve ese mismo cierre. Solo en el menú
+  estables. Solo en el menú
   principal el fin de entrada cierra el gestor, con el aviso
   «Entrada cerrada. ¡Hasta luego!».
 - **Los errores de validación repreguntan sin expulsar del menú y sin límite
@@ -116,11 +114,12 @@ lectura simple, sin esa capa, y se comportan como se indica en su caso:
   de un valor suelto. En hojas de credenciales completas (p. ej.
   `ps_exec.sh`) el resumen lo anuncia directamente como oculto.
 - **Tras ejecutar una hoja** se muestra su estado y su código de salida
-  (`✔ completado (rc=0)` o `✖ falló (rc=N)`), precedidos por el resumen de
-  los ficheros nuevos o modificados en `scans/` o en el árbol del módulo,
+  (`✔ completado (rc=0)` o `✖ falló (rc=N)`, o `⚠ Interrumpido por el
+  usuario` si murió por `Ctrl+C`), precedidos por el resumen de los
+  ficheros nuevos o modificados en `scans/` o en el árbol del módulo,
   excluidos los de cualquier `lib/` o `tests/` (hasta 20, con el símbolo
   `▪`). Hay una sola pausa por acción; pulsarla vuelve a la lista o al menú
-  que lanzó la hoja.
+  que lanzó la hoja; tras una interrupción no se pide Enter.
 - **`E` repite la última hoja.** La lista genérica muestra `E. Repetir:` solo
   si la última hoja ejecutada pertenece a ese módulo y no es peligrosa ni una
   identidad estable (`ps_exec.sh`, `enum_smb.sh`); al elegirla vuelve a pedir
