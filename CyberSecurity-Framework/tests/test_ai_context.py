@@ -177,6 +177,28 @@ class ContextTests(unittest.TestCase):
             finally:
                 os.chdir(cwd)
 
+    def test_recent_turns_returns_a_copy(self):
+        c = Conversation(max_tokens=1000, literal_turns=4)
+        fill(c, 2)
+        copia = c.recent_turns()
+        copia[0]["content"] = "cambiado"
+        self.assertNotEqual(c.recent_turns()[0]["content"], "cambiado")
+
+    def test_restore_keeps_last_literal_turns_and_summary(self):
+        c = Conversation(max_tokens=1000, literal_turns=2)
+        c.restore([{"role": "user", "content": "a"},
+                   {"role": "assistant", "content": "b"},
+                   {"role": "user", "content": "c"}], "resumen")
+        self.assertEqual([m["content"] for m in c.recent_turns()], ["b", "c"])
+        self.assertEqual(c.summary, "resumen")
+
+    def test_restore_ignores_invalid_roles_and_empty_messages(self):
+        c = Conversation(max_tokens=1000, literal_turns=4)
+        c.restore([{"role": "root", "content": "x"},
+                   {"role": "user", "content": "  "},
+                   {"role": "user", "content": "ok"}], "")
+        self.assertEqual([m["content"] for m in c.recent_turns()], ["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

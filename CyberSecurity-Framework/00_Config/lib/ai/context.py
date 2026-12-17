@@ -80,6 +80,18 @@ class Conversation:
         out.extend(dict(m) for m in self._turns)
         return out
 
+    def recent_turns(self) -> list:
+        return [dict(m) for m in self._turns]
+
+    def restore(self, turns, summary="") -> None:
+        limpias = []
+        for m in turns or []:
+            if (isinstance(m, dict) and m.get("role") in ("user", "assistant")
+                    and isinstance(m.get("content"), str) and m["content"].strip()):
+                limpias.append({"role": m["role"], "content": m["content"]})
+        self._turns = limpias[-self.literal_turns:]
+        self.summary = _cap(summary) if isinstance(summary, str) and summary.strip() else ""
+
     def usage_percent(self) -> int:
         tokens = estimate_tokens(self.summary) + sum(
             estimate_tokens(m["content"]) for m in self._turns)
