@@ -557,5 +557,46 @@ class LoadSavedSummaryTests(unittest.TestCase):
         self.assertEqual(cargado.count(asst._AVISO_RESUMEN_CARGADO), 1)
 
 
+class PromptLimitTests(unittest.TestCase):
+    def test_ficha_messages_use_compact_system(self):
+        class C:
+            text = "Ficha de prueba"
+            def cite(self):
+                return "00_Config/lib/ai/fichas/modulos/03.md:1-2"
+        msgs = prompts.build_ficha_messages("¿qué hace el módulo 03?", [C()])
+        self.assertIn(prompts.OPEN, msgs[0]["content"])
+        self.assertNotIn("Módulos del framework (tecla", msgs[0]["content"])
+        self.assertIn("00_Config/lib/ai/fichas/modulos/03.md:1-2", msgs[1]["content"])
+
+    def test_ficha_text_is_clipped(self):
+        class C:
+            text = "x" * (prompts.MAX_FICHA_CHARS + 500)
+            def cite(self):
+                return "f.md:1-1"
+        msgs = prompts.build_ficha_messages("q", [C()])
+        self.assertLessEqual(len(msgs[1]["content"]),
+                             prompts.MAX_FICHA_CHARS + 300)
+        self.assertIn("recortado", msgs[1]["content"])
+
+    def test_legacy_fragment_is_clipped(self):
+        class C:
+            text = "y" * (prompts.MAX_FRAGMENT_CHARS + 500)
+            def cite(self):
+                return "d.md:1-1"
+        msgs = prompts.build_messages("q", [C()])
+        self.assertLessEqual(len(msgs[1]["content"]),
+                             prompts.MAX_FRAGMENT_CHARS + 300)
+        self.assertIn("recortado", msgs[1]["content"])
+
+    def test_question_stays_outside_data_block(self):
+        class C:
+            text = "dato"
+            def cite(self):
+                return "d.md:1-1"
+        msgs = prompts.build_messages("pregunta única", [C()])
+        self.assertNotIn("pregunta única", msgs[1]["content"])
+        self.assertIn("pregunta única", msgs[-1]["content"])
+
+
 if __name__ == "__main__":
     unittest.main()
