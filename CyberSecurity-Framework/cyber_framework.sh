@@ -1270,7 +1270,7 @@ full_workflow() {
 quick_report() {
     local eleccion tipo cliente auditor target per_file
     local save_cliente=0 save_auditor=0
-    local result rc html_file='' f
+    local result rc html_file='' f err_file=''
     local -a report_files=()
     local -a engine_args=()
 
@@ -1347,7 +1347,14 @@ quick_report() {
     echo -e "${YELLOW}Generando informe $tipo...${NC}"
     echo ""
 
-    result="$(bash 11_Reports/report_generator.sh "$tipo" "${engine_args[@]}" --json)"
+    # El stderr del motor va a un temporal para poder mostrarlo si falla;
+    # el JSON de stdout (el recibo) no se toca. El temporal se borra al salir.
+    err_file="$(mktemp "${TMPDIR:-/tmp}/quick-report-engine.XXXXXX" 2>/dev/null)" || err_file=""
+    if [[ -n "$err_file" ]]; then
+        result="$(bash 11_Reports/report_generator.sh "$tipo" "${engine_args[@]}" --json 2>"$err_file")"
+    else
+        result="$(bash 11_Reports/report_generator.sh "$tipo" "${engine_args[@]}" --json)"
+    fi
     rc=$?
 
     echo ""
@@ -1355,21 +1362,34 @@ quick_report() {
 
     # El recibo del motor es la única autoridad: no adivinar rutas ni listar
     # archivos históricos, tampoco tras un fallo o una salida personalizada.
+    # rc=3 («recogido pero no evaluado») también trae recibo válido: se lista.
+    # Cualquier otro rc distinto de 0/3 es un fallo del motor: se dice y se
+    # muestra su stderr; sin recibo parseable no hay cabecera ni listado.
     if [[ $rc -eq 0 || $rc -eq 3 ]]; then
         mapfile -d '' -t report_files < <(printf '%s' "$result" | python3 -c '
 import json, sys
 for path in json.load(sys.stdin)["archivos"]:
     sys.stdout.write(path + "\0")
 ')
-        echo -e "${GREEN}▪ Informes escritos en esta ejecución${NC}:"
-        for f in "${report_files[@]}"; do
-            printf '  %s\n' "$f"
-            if [[ -z "$html_file" && "$f" == *.html ]]; then
-                html_file="$f"
-            fi
-        done
+        if (( ${#report_files[@]} > 0 )); then
+            echo -e "${GREEN}▪ Informes escritos en esta ejecución${NC}:"
+            for f in "${report_files[@]}"; do
+                printf '  %s\n' "$f"
+                if [[ -z "$html_file" && "$f" == *.html ]]; then
+                    html_file="$f"
+                fi
+            done
+        fi
+    else
+        echo -e "${RED}✖ El motor de informes falló (rc=$rc)${NC}"
+        if [[ -n "$err_file" && -s "$err_file" ]]; then
+            cat "$err_file"
+        fi
     fi
-    if [[ -n "$html_file" ]]; then
+    # Abrir solo si se puede: hay HTML, xdg-open existe y hay pantalla.
+    # Sin pantalla no se pregunta: la ruta ya quedó impresa en el listado.
+    if [[ -n "$html_file" ]] && command -v xdg-open >/dev/null 2>&1 \
+        && [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
         echo ""
         echo -ne "${BOLD}¿Abrir informe HTML? (s/N): ${NC}"
         local abrir=""
@@ -1381,9 +1401,13 @@ for path in json.load(sys.stdin)["archivos"]:
         esac
     fi
 
-    if [[ $rc -ne 0 ]]; then
+    if [[ $rc -eq 3 ]]; then
         echo ""
         echo -e "${YELLOW}⚠  Código de salida del motor: $rc${NC}"
+    fi
+
+    if [[ -n "$err_file" ]]; then
+        rm -f "$err_file"
     fi
 
     pause
@@ -1500,11 +1524,19 @@ main_menu() {
 # ─── Claves de API ───────────────────────────────────────────
 
 keys_helper() {
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo 'python3 no disponible: registro de claves no consultable' >&2
+        return 127
+    fi
     python3 00_Config/scripts/api_keys.py "$@"
 }
 
 # Resumen de una línea para el menú principal (nunca muestra valores)
 keys_resumen_line() {
+    if ! command -v python3 >/dev/null 2>&1; then
+        printf 'registro no disponible\n'
+        return 0
+    fi
     keys_helper estado --json 2>/dev/null | python3 -c '
 import json, sys
 try:
@@ -1609,6 +1641,7 @@ dependencies_menu() {
     local -a faltan
     local eleccion seleccion i idx
     local -a elegidos
+    local fallo=0
 
     clear_screen
     echo -e "${CYAN}${BOLD}━━━ DEPENDENCIAS ━━━${NC}"
@@ -1680,13 +1713,22 @@ dependencies_menu() {
             local herramienta funcion
             for herramienta in "${elegidas_extra[@]}"; do
                 funcion="dependencies_install_${herramienta//-/_}"
-                "$funcion"
+                if ! declare -F "$funcion" >/dev/null 2>&1; then
+                    echo -e "${RED}✖ Esta instalación no está disponible en esta versión${NC}"
+                    fallo=1
+                    continue
+                fi
+                "$funcion" || fallo=1
             done
             echo ""; dependencies_status
             ;;
         *) echo -e "${RED}✖ Opción inválida${NC}" ;;
     esac
     pause
+    if (( fallo )); then
+        return 1
+    fi
+    return 0
 }
 
 # ─── Bucle Principal ─────────────────────────────────────────

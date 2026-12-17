@@ -10,11 +10,13 @@ y no una señal). Por eso cada envío espera un instante a que ese descarte
 termine; sin esa espera el propio descarte se comería la pulsación.
 """
 
+import json
 import os
 import pty
 import select
 import shutil
 import signal
+import subprocess
 import tempfile
 import time
 import unittest
@@ -435,6 +437,89 @@ class ManagerPtyTests(unittest.TestCase):
         session.send_after_prompt('0\n')
         session.send_after_prompt('Q\n')
         self.assertEqual(session.exit_code(), 0, session.text()[-2000:])
+
+    # ── quick_report con motor y python3 de mentira (sin scans reales) ──
+    def _quick_report(self, root, engine_ok, stdin):
+        bindir = root / 'bin'
+        bindir.mkdir()
+        real_python = shutil.which('python3') or '/usr/bin/python3'
+        html = (root / '11_Reports' / 'generated' / '192.0.2.10'
+                / 'informe_tecnico.html')
+        html.parent.mkdir(parents=True, exist_ok=True)
+        html.write_text('informe sintético\n')
+        findings = html.parent / 'findings.json'
+        receipt = json.dumps({'archivos': [str(findings), str(html)]})
+        python3 = bindir / 'python3'
+        python3.write_text(
+            '#!/bin/bash\n'
+            'if [[ "${1:-}" == "-c" ]]; then exec "' + real_python + '" "$@"; fi\n'
+            'if [[ "${STUB_ENGINE_OK:-0}" == "1" ]]; then '
+            'printf \'%s\\n\' "$STUB_ENGINE_JSON"; exit 0; fi\n'
+            'echo boom >&2\n'
+            'exit 1\n')
+        python3.chmod(0o755)
+        for name, body in (
+                ('clear', '#!/bin/bash\nexit 0\n'),
+                ('whoami', '#!/bin/bash\nprintf "sintetico\\n"\n'),
+                ('xdg-open', '#!/bin/bash\nprintf called > "$XDG_OPEN_MARKER"\nexit 99\n')):
+            stub = bindir / name
+            stub.write_text(body)
+            stub.chmod(0o755)
+        generator = root / '11_Reports' / 'report_generator.sh'
+        generator.write_text('#!/bin/bash\nexec python3 report_engine.py "$@"\n')
+        generator.chmod(0o755)
+        (root / '11_Reports' / '.report_profile').write_text(
+            'cliente=Synthetic\nauditor=Test\n')
+        tmpdir = root / 'tmp-stderr'
+        tmpdir.mkdir()
+        home = root / 'home'
+        home.mkdir(exist_ok=True)
+        marker = root / 'opened'
+        env = dict(os.environ)
+        env.update({
+            'PATH': str(bindir) + ':' + os.environ['PATH'],
+            'HOME': str(home),
+            'TERM': 'dumb',
+            'TMPDIR': str(tmpdir),
+            'DISPLAY': '',
+            'WAYLAND_DISPLAY': '',
+            'PYTHONDONTWRITEBYTECODE': '1',
+            'STUB_ENGINE_OK': '1' if engine_ok else '0',
+            'STUB_ENGINE_JSON': receipt,
+            'XDG_OPEN_MARKER': str(marker),
+        })
+        result = subprocess.run(
+            [shutil.which('bash') or '/bin/bash', '--noprofile', '--norc',
+             '-c', 'source "$1"; quick_report', 'quick-report-test',
+             str(root / 'cyber_framework.sh')],
+            input=stdin, text=True, capture_output=True,
+            cwd=str(root), env=env, timeout=30)
+        return result, html, marker, tmpdir
+
+    def test_quick_report_reports_engine_failure(self):
+        root = self._stub_framework()
+        result, _html, marker, tmpdir = self._quick_report(
+            root, engine_ok=False, stdin='1\n\n')
+        combined = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, combined)
+        self.assertIn('boom', combined)
+        self.assertIn('El motor de informes falló (rc=1)', combined)
+        self.assertNotIn('✔', combined)
+        self.assertNotIn('Informes escritos en esta ejecución', combined)
+        self.assertFalse(marker.exists())
+        self.assertEqual(list(tmpdir.iterdir()), [])
+
+    def test_quick_report_without_display_prints_path(self):
+        root = self._stub_framework()
+        result, html, marker, tmpdir = self._quick_report(
+            root, engine_ok=True, stdin='1\ns\n\n')
+        combined = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, combined)
+        self.assertIn(str(html), result.stdout)
+        self.assertIn('Informes escritos en esta ejecución', result.stdout)
+        self.assertNotIn('¿Abrir informe HTML?', combined)
+        self.assertFalse(marker.exists(), 'xdg-open invocado sin pantalla')
+        self.assertEqual(list(tmpdir.iterdir()), [])
 
 
 if __name__ == '__main__':

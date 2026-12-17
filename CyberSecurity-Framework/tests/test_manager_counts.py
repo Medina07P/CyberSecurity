@@ -262,5 +262,48 @@ class ExtractedRunModuleTests(unittest.TestCase):
         self.assertNotIn("counts_invalidate", result.stderr)
 
 
+class SilentFailureTests(TempModule):
+    """Caminos del gestor que antes perdían el fallo en silencio (Task 11)."""
+
+    def test_keys_line_without_python3(self):
+        empty_bin = Path(self.tmp.name) / "sin-python3"
+        empty_bin.mkdir()
+        err = Path(self.tmp.name) / "err.txt"
+        body = (
+            'old_path="$PATH"\n'
+            'export PATH="$1"\n'
+            'out="$(keys_resumen_line 2>"$2")"; rc_line=$?\n'
+            'export PATH="$old_path"\n'
+            'printf "LINE=%s\\nRC=%s\\n" "$out" "$rc_line"\n'
+            'printf "ERR1BEGIN\\n"; cat "$2"; printf "ERR1END\\n"\n'
+            'export PATH="$1"\n'
+            'keys_helper estado 2>"$2"; rc_helper=$?\n'
+            'export PATH="$old_path"\n'
+            'printf "RCHELPER=%s\\n" "$rc_helper"\n'
+            'printf "ERR2BEGIN\\n"; cat "$2"; printf "ERR2END\\n"\n'
+        )
+        result = run_bash(body, args=(str(empty_bin), str(err)))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("LINE=registro no disponible", result.stdout,
+                      result.stdout + result.stderr)
+        self.assertIn("RC=0\n", result.stdout, result.stdout + result.stderr)
+        self.assertIn("RCHELPER=127", result.stdout, result.stdout + result.stderr)
+        self.assertIn("python3 no disponible: registro de claves no consultable",
+                      result.stdout, result.stdout + result.stderr)
+        self.assertNotIn("command not found", result.stdout + result.stderr)
+
+    def test_dependencies_dynamic_installer_is_guarded(self):
+        manager = MANAGER.read_text(encoding="utf-8")
+        body = manager.split("dependencies_menu() {", 1)[1].split(
+            "# ─── Bucle Principal", 1)[0]
+        guard = body.find('declare -F "$funcion"')
+        self.assertNotEqual(guard, -1, "falta la guarda declare -F en dependencies_menu")
+        invoke = body.find('"$funcion"', guard + len('declare -F "$funcion"'))
+        self.assertNotEqual(invoke, -1, "desapareció la llamada dinámica")
+        self.assertLess(guard, invoke)
+        self.assertIn("Esta instalación no está disponible en esta versión", body)
+        self.assertIn("return 1", body)
+
+
 if __name__ == "__main__":
     unittest.main()
