@@ -107,7 +107,8 @@ class FichaIndex:
         ])
 
     @classmethod
-    def build(cls, framework_root, *, embed_client=None) -> "FichaIndex":
+    def build(cls, framework_root, *, embed_client=None,
+              note=None) -> "FichaIndex":
         cards = [
             Card(f.path, f.title, f.kind, f.text)
             for f in _fichas.load_all(framework_root)
@@ -117,6 +118,9 @@ class FichaIndex:
             model = None
         vectors = None
         if embed_client is not None and cards:
+            if note:
+                note("Preparando el índice de fichas… "
+                     "(puede tardar la primera vez)\n")
             try:
                 all_vecs = []
                 for start in range(0, len(cards), EMBED_BATCH):
@@ -286,7 +290,7 @@ class FichaIndex:
 
 
 def load_or_build(framework_root, path, *, embed_client=None,
-                  usar_embeddings=True) -> FichaIndex:
+                  usar_embeddings=True, note=None) -> FichaIndex:
     path = Path(path)
     fp = fingerprint(framework_root)
     model_name = getattr(embed_client, "model", None) if embed_client else None
@@ -311,7 +315,8 @@ def load_or_build(framework_root, path, *, embed_client=None,
             loaded.save(path)
             return loaded
     if usar_embeddings and embed_client is not None and disponible:
-        idx = FichaIndex.build(framework_root, embed_client=embed_client)
+        idx = FichaIndex.build(framework_root, embed_client=embed_client,
+                               note=note)
         idx.mode = "listo" if idx.vectors else "sin_vectores"
     else:
         idx = FichaIndex.build(framework_root)

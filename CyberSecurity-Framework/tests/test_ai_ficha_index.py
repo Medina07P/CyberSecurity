@@ -148,6 +148,32 @@ class FichaIndexTests(unittest.TestCase):
         p.write_text("{no es json", encoding="utf-8")
         self.assertIsNone(ficha_index.FichaIndex.load(p))
 
+    def test_load_or_build_emits_note_only_when_embedding(self):
+        p = Path(self.tmp) / "fichas_index.json"
+        notas = []
+        ficha_index.load_or_build(self.fw, p, embed_client=FakeEmbed(),
+                                  note=notas.append)
+        self.assertEqual(len(notas), 1)
+        self.assertIn("Preparando el índice de fichas", notas[0])
+        # Caché válido: ni reembeber ni aviso.
+        notas_cacheadas = []
+        ficha_index.load_or_build(self.fw, p, embed_client=FakeEmbed(),
+                                  note=notas_cacheadas.append)
+        self.assertEqual(notas_cacheadas, [])
+
+    def test_load_or_build_bm25_does_not_emit_embedding_note(self):
+        notas = []
+        ficha_index.load_or_build(
+            self.fw, Path(self.tmp) / "fichas_bm25.json", embed_client=None,
+            note=notas.append, usar_embeddings=False)
+        self.assertEqual(notas, [])
+        notas_sin_modelo = []
+        ficha_index.load_or_build(
+            self.fw, Path(self.tmp) / "fichas_sin_modelo.json",
+            embed_client=FakeEmbed(available=False),
+            note=notas_sin_modelo.append)
+        self.assertEqual(notas_sin_modelo, [])
+
 
 if __name__ == "__main__":
     unittest.main()

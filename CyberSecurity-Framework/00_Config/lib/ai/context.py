@@ -24,6 +24,31 @@ def _extractive(msgs: list) -> str:
     return "\n".join(f"{m['role']}: {m['content'][:EXTRACT_CHARS]}" for m in msgs)
 
 
+def quitar_aviso_procedencia(text: str) -> str:
+    """Devuelve el texto sin el aviso de procedencia antepuesto (si lo hay).
+
+    Quita todas las copias iniciales para que volver a anteponer una sola sea
+    idempotente en ciclos cargar → guardar → cargar.
+    """
+    if not isinstance(text, str):
+        return ""
+    while text.startswith(AVISO_RESUMEN_CARGADO):
+        text = text[len(AVISO_RESUMEN_CARGADO):].strip()
+    return text
+
+
+def con_aviso_procedencia(text: str) -> str:
+    """Antepone exactamente un aviso de procedencia al resumen (idempotente).
+
+    El cuerpo se recorta con ``_cap`` y el aviso no cuenta contra el tope;
+    devuelve ``""`` si no queda cuerpo.
+    """
+    cuerpo = quitar_aviso_procedencia(text)
+    if not cuerpo.strip():
+        return ""
+    return AVISO_RESUMEN_CARGADO + _cap(cuerpo)
+
+
 def _cap(text: str) -> str:
     """Recorta lo más antiguo (el principio) hasta SUMMARY_CAP. Si el texto
     lleva el aviso de procedencia como prefijo, se preserva entero y no

@@ -45,7 +45,8 @@ try:
     from ai import config, fichas, ficha_index, hardware, memory, menu, sources  # noqa: E402
     from ai import index as index_mod                        # noqa: E402
     from ai.assistant import Assistant, load_saved_summary     # noqa: E402
-    from ai.context import Conversation                        # noqa: E402
+    from ai.context import (Conversation,                      # noqa: E402
+                            con_aviso_procedencia)
     from ai.ficha_index import FichaIndex                      # noqa: E402
     from ai.index import Index                                  # noqa: E402
     from ai.ollama_client import OllamaClient, OllamaError      # noqa: E402
@@ -150,7 +151,7 @@ def get_ficha_index(fw: Path, cfg: dict, data: Path, note=None) -> FichaIndex:
     embed_client = build_embed_client(cfg) if usar else None
     idx = ficha_index.load_or_build(
         fw, data / "fichas_index.json", embed_client=embed_client,
-        usar_embeddings=usar)
+        usar_embeddings=usar, note=note)
     if idx.mode == "sin_vectores" and note:
         note("El modelo de embeddings está disponible, pero el índice de "
              "fichas no tiene vectores; ejecuta «./ai_assistant.py reindexar» "
@@ -174,7 +175,8 @@ def make_assistant(fw, cfg, index_loader, ficha_index_obj, target, client):
     slug = sources.slug(target) if target else "sin_objetivo"
     mem = memory.load(asis.data_dir, slug)
     if mem:
-        conv.restore(mem["turnos"], mem["resumen"])
+        conv.restore(mem["turnos"],
+                     con_aviso_procedencia(mem["resumen"]))
         asis.memoria_recuperada = True
     else:
         resumen = load_saved_summary(asis.data_dir, slug)
@@ -203,7 +205,7 @@ def _emit(answer, stdout=sys.stdout, stderr=sys.stderr):
 # --- subcomandos ------------------------------------------------------------
 
 def cmd_menu(fw, cfg, data):
-    ficha_idx = get_ficha_index(fw, cfg, data)
+    ficha_idx = get_ficha_index(fw, cfg, data, note=sys.stderr.write)
     target = read_target(fw)
     # El cliente se pasa siempre (salvo que construirlo falle, p. ej. endpoint
     # remoto rechazado): la disponibilidad real (is_up/has_model) se sondea en
@@ -272,7 +274,8 @@ def cmd_reindexar(fw, cfg, data):
     print("Índice reconstruido: %d fragmentos en %s" % (len(idx.chunks), path))
     usar = bool(cfg["usar_embeddings"])
     embed_client = build_embed_client(cfg) if usar else None
-    fidx = FichaIndex.build(fw, embed_client=embed_client)
+    fidx = FichaIndex.build(fw, embed_client=embed_client,
+                            note=sys.stderr.write)
     fidx_path = data / "fichas_index.json"
     fidx.save(fidx_path)
     model_available = False
@@ -335,7 +338,16 @@ def cmd_estado(fw, cfg, data):
 
     fidx_path = data / "fichas_index.json"
     if fidx_path.is_file():
-        fidx = get_ficha_index(fw, cfg, data)
+        # Solo lectura: `estado` no debe reescribir un índice válido ni
+        # embeber fichas durante una consulta de estado. Si el fichero está
+        # corrupto se reconstruye en modo BM25 (sin modelo) para no dejar el
+        # asistente bloqueado con un índice roto.
+        fidx = FichaIndex.load(fidx_path)
+        reconstruido = False
+        if fidx is None:
+            fidx = ficha_index.load_or_build(
+                fw, fidx_path, embed_client=None, usar_embeddings=False)
+            reconstruido = True
         estado_fichas = fidx.status(model_available)
         vectores = len(fidx.vectors) if fidx.vectors else 0
         modelo_fichas = fidx.model or "(ninguno)"
@@ -344,10 +356,17 @@ def cmd_estado(fw, cfg, data):
                 fidx_path.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
         except OSError:
             fecha = "(sin fecha)"
+        detalle = ""
+        if reconstruido:
+            detalle = (" (índice corrupto reconstruido sin vectores; ejecuta "
+                       "«./ai_assistant.py reindexar» para regenerarlo completo)")
+        elif fidx.stale(fw):
+            detalle = (" (índice desactualizado; ejecuta "
+                       "«./ai_assistant.py reindexar»)")
         print("Índice de fichas: %d fichas, %d vectores, modelo %s, "
-              "actualizado %s (estado: %s)" % (
+              "actualizado %s (estado: %s)%s" % (
                   len(fidx.cards), vectores, modelo_fichas, fecha,
-                  estado_fichas))
+                  estado_fichas, detalle))
     else:
         print("Índice de fichas: aún no construido (se creará al abrir el "
               "menú o con reindexar).")

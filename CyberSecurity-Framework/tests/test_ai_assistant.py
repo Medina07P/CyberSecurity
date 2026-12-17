@@ -664,6 +664,29 @@ class FichaRoutingTests(unittest.TestCase):
             "¿qué opción del menú muestra los resultados?"))
         self.assertTrue(a._looks_like_results("mis resultados del escaneo"))
 
+    def test_tengo_usage_questions_route_to_fichas(self):
+        a = asst.Assistant(Path("/tmp"), None, None,
+                           context.Conversation(2048, 4), TARGET,
+                           ficha_index=FakeFichaIndex([]))
+        self.assertFalse(a._looks_like_results(
+            "tengo una duda con el módulo 03"))
+        self.assertFalse(a._looks_like_results(
+            "¿qué tengo que pulsar para escanear puertos?"))
+        self.assertTrue(a._looks_like_results("¿qué escaneos tengo?"))
+
+    def test_tengo_duda_and_tengo_que_pulsar_use_fichas(self):
+        card = SimpleNamespace(text="El módulo 03 escanea puertos.",
+                               cite=lambda: "00_Config/lib/ai/fichas/modulos/03.md:1-2")
+        for pregunta in ("tengo una duda con el módulo 03",
+                         "¿qué tengo que pulsar para escanear puertos?"):
+            fichas = FakeFichaIndex([card])
+            a = asst.Assistant(Path("/tmp"), None, None,
+                               context.Conversation(2048, 4), TARGET,
+                               ficha_index=fichas)
+            ans = a.ask(pregunta)
+            self.assertEqual(fichas.calls, [pregunta], pregunta)
+            self.assertIn("El módulo 03 escanea puertos.", ans.text)
+
     def test_lazy_legacy_index_loader_not_called_for_fichas(self):
         with tempfile.TemporaryDirectory() as d:
             fw = build_tree(Path(d))

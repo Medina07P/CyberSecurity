@@ -72,7 +72,7 @@ Si el nombre ya no existe, elige uno parecido en ollama.com y ponlo en `modelo:`
 | 1 Entender mis resultados | Resume los hallazgos del objetivo, de más a menos grave, y explica qué significan |
 | 2 Explicarme el informe | Recorre el informe ya generado sección por sección |
 | 3 Ayudarme a redactar el informe | Propone un borrador ejecutivo o técnico |
-| 4 Tengo una duda / no sé cómo hacer algo | Responde sobre el framework usando su documentación |
+| 4 Tengo una duda / no sé cómo hacer algo | Responde dudas de uso del framework con sus fichas (búsqueda híbrida BM25 + vectores); si la pregunta es sobre resultados o el objetivo, usa la búsqueda acotada |
 | 5 Empezar conversación nueva | Olvida la conversación actual y borra la memoria guardada del objetivo (ver «Contexto») |
 | 6 Elegir modelo de IA | Lista los modelos ya descargados en Ollama y cambia el que usa el asistente |
 | 7 Hablar libremente con el modelo | Conversación abierta con el modelo, sin buscar en los documentos del framework |
@@ -125,7 +125,7 @@ quedarse sin espacio. Además guarda una **memoria persistente por objetivo** en
 directorio 700), con los turnos recientes y el resumen ya redactados. Si no hay
 objetivo de sesión, el slug es `sin_objetivo`. Al volver a abrir el asistente para el
 mismo objetivo, la memoria se recupera automáticamente como contexto inicial y se
-avisa una sola vez en la cabecera.
+avisa una sola vez en la cabecera (solo si hay un modelo disponible).
 
 Con **conversación nueva** (opción 5) se libera ese contexto y se borra la memoria
 guardada del objetivo. Antes de hacerlo puede ofrecerte guardar un resumen en
@@ -174,7 +174,7 @@ Para usarlo sin menú: `python3 09_Automation/ai/ai_assistant.py <subcomando>`.
 | `modelo` | Muestra el modelo generador y el de embeddings recomendados, el configurado y cómo descargarlos |
 | `fichas` | Regenera las fichas Markdown en `00_Config/lib/ai/fichas/` |
 | `reindexar` | Reconstruye el índice legado y el índice de fichas (con vectores si hay embeddings) |
-| `estado` | Informa de Ollama, modelo, embeddings, objetivo, memoria e índices |
+| `estado` | Informa de Ollama, modelo, embeddings, objetivo e índices |
 
 Sin subcomando abre el menú. Códigos de salida: `0` correcto, `1` fallo (por ejemplo
 falta algo imprescindible), `2` uso incorrecto o subcomando desconocido.

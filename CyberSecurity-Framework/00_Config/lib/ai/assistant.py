@@ -48,7 +48,8 @@ RESULTS_QUERY = "resultados escaneo servicios puertos vulnerabilidades hallazgos
 
 _USO = {"modulo", "módulo", "tecla", "opcion", "opción", "script", "hoja",
         "menu", "menú", "framework", "asistente", "como", "cómo", "donde",
-        "dónde", "sirve", "hace", "funciona"}
+        "dónde", "sirve", "hace", "funciona", "pulsar", "pulsa",
+        "presionar", "presiona"}
 _RESULTADOS = {"resultado", "resultados", "hallazgo", "hallazgos", "informe",
                "informes", "escaneo", "escaneos", "vulnerabilidad",
                "vulnerabilidades", "puerto", "puertos", "credencial",
@@ -287,11 +288,10 @@ def load_saved_summary(data_dir, slug: Optional[str]) -> Optional[str]:
     # (porque este mismo texto, ya cargado, se volvió a guardar sin más),
     # se quita antes de volver a anteponer uno solo. Sin esto, cada ciclo
     # cargar → guardar → cargar añade una copia más del aviso.
-    while cuerpo.startswith(_AVISO_RESUMEN_CARGADO):
-        cuerpo = cuerpo[len(_AVISO_RESUMEN_CARGADO):].strip()
+    cuerpo = _context.quitar_aviso_procedencia(cuerpo)
     if not cuerpo:
         return None
-    return _AVISO_RESUMEN_CARGADO + _context._cap(_redact.redact(cuerpo))
+    return _context.con_aviso_procedencia(_redact.redact(cuerpo)) or None
 
 
 # --- asistente --------------------------------------------------------------
@@ -327,7 +327,7 @@ class Assistant:
             return True
         if any(m in low for m in ("mis resultados", "mi informe", "del objetivo",
                                   "de la sesión", "de la sesion", "encontré",
-                                  "encontre", "salieron", "tengo")):
+                                  "encontre", "salieron")):
             return True
         terms = set(tokenize(question))
         if terms & _USO:
