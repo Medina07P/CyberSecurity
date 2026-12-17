@@ -95,5 +95,31 @@ class ManagerUiInputTests(unittest.TestCase):
         self.assertTrue(res.stdout)
 
 
+class ManagerDocumentationTests(unittest.TestCase):
+
+    def _manual_section(self):
+        text = (FW.parent / 'docs' / 'MANUAL-GESTOR.md').read_text(encoding='utf-8')
+        start = text.find('## Entrada y cancelación')
+        self.assertNotEqual(start, -1, 'falta la sección ## Entrada y cancelación')
+        end = text.find('\n## ', start + 1)
+        return text[start:end if end != -1 else len(text)]
+
+    def test_manual_documents_ctrl_c_and_bang(self):
+        section = self._manual_section()
+        self.assertIn('Ctrl+C', section)
+        self.assertIn('!', section)
+
+    def test_manual_documents_repeat_option_and_redaction(self):
+        section = self._manual_section()
+        self.assertIn('`E`', section)
+        self.assertIn('[oculto]', section)
+
+    def test_menu_options_explains_repeat_row(self):
+        text = (FW.parent / 'docs' / 'MENU-OPCIONES.md').read_text(encoding='utf-8')
+        rows = [line for line in text.splitlines()
+                if 'Repetir la última hoja' in line]
+        self.assertTrue(rows, 'falta una fila con Repetir la última hoja')
+
+
 if __name__ == '__main__':
     unittest.main()
