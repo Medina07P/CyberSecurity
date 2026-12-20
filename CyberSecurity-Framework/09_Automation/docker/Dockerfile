@@ -2,7 +2,7 @@
 # BuildKit con Dockerfile.dockerignore es obligatorio; ver README.md de Docker.
 FROM kalilinux/kali-rolling:latest
 
-LABEL maintainer="kali@security.local"
+LABEL maintainer="jarolmedina41@gmail.com"
 LABEL description="CTF Toolkit Pro - Docker Image"
 
 # Solo instalación durante build; disponibilidad operacional no validada.
