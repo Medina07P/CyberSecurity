@@ -1,5 +1,84 @@
 # AGENTS.md
 
+**Entrada, cancelación y salidas honestas del gestor (Tasks 1–12),
+2026-12-16 — rama `feat/gestor-entrada-errores` integrada en `develop`
+(fast-forward local desde `c2d79f0`; 23 commits, con la revisión final de
+la rama y una ola que corrigió sus tres Important en `27ff4dc`), sin
+push:** capa de entrada `ui_*` en
+`00_Config/lib/prompt.bash` (`UI_READY`, `ui_ask`, `ui_read_line`,
+`ui_confirm`, `ui_pause`, `ui_reset_interrupt`) que descarta lo tecleado
+antes del prompt en terminal real, devuelve 130 ante Ctrl+C y trata el
+fin de entrada como cancelación, nunca como respuesta válida; `pause`,
+`ask_confirm` y `execute_script` reescritos sobre ella, con
+`UI_LAST_STATUS`/`UI_LAST_RC`/`UI_LAST_SCRIPT`/`UI_LAST_KIND`, resumen de
+ficheros nuevos o modificados (hasta 20) y una sola pausa por acción;
+`full_workflow` honesto (resumen por fases, «¿Continuar?» tras un fallo,
+08/10 exponen estado); objetivo de sesión validado sin ramas sorpresa;
+`prompt_for_slots` con reintentos sin límite, `!` que cancela (un
+obligatorio vacío repregunta: solo `!` cancela), DOMINIO/URL validados y
+secretos sin eco ni valor de `Ejemplo:`; `script_arguments_summary`
+redacta por posición, nombre de hueco, bandera o `nombre=valor` (URL:
+userinfo y query; nunca por el contenido del valor); contadores con
+caché invalidable y arranque verificado —solo las cuatro bibliotecas del
+primer menú al arrancar, el resto con `require_lib` donde se usa por
+primera vez (ruling)—; menús guiados de módulo migrados a la capa de
+entrada con resguardo para cargarse sin `prompt.bash` y sin pausas
+dobles; opción `E` que repite la última hoja no peligrosa del módulo
+volviendo a pedir todos los datos, normalización `10#` y filas `D`/`d`/
+`I`/`i`/`E` en `docs/MENU-OPCIONES.md`; fallos honestos en
+`quick_report` (el HTML se abre solo si hay `xdg-open`, y se avisa si
+falla —ruling por el fixture cerrado—), en la línea de claves y en
+`dependencies_menu`. La revisión final corrigió tres Important: una hoja
+interrumpida por `Ctrl+C` queda como `interrupt` (`return 130`, sin pausa) y
+`_prompt_read_literal`, `_prompt_stable_tool`, el modo manual de
+`prompt_for_slots`, `main`, `change_target`, `quick_report`, `keys_menu` y
+`dependencies_menu` leen por la capa de entrada (con resguardo `UI_READY`
+donde una suite cerrada los ejecuta sin ella). Incluye `tests/__init__.py`
+(ruling: el paquete local debe ganar al `tests` de la instalación de
+h8mail). Sección «Entrada y cancelación» nueva en `docs/MANUAL-GESTOR.md` y
+tres pruebas de documentación en `tests/test_manager_ui_input.py` (14 en
+total).
+Verificación final secuencial desde `CyberSecurity-Framework`:
+`bash -n` de `cyber_framework.sh` y de las 30 `00_Config/lib/*.bash` sin
+stderr; `run_manager_ui` 103 OK con guardas, `run_smoke` 0 fallos,
+`run_e2e` 11/0, `run_config_menu` 19 OK, `run_evidence` 145 GUARD OK,
+`run_keys` 141/0, `run_reports_evidence` GUARD OK, `run_scanners_menu`
+36 OK, `run_enumeration` 39 OK, `run_exploitation` 74 OK,
+`run_postexploitation` 84 OK, `run_forensics` 313 GUARD OK, `run_ai`
+192 OK, `run_dependencies` 117 ok/0 fallos, `run_wireless_maintenance`
+11 OK, `run_module_intro` 12 OK y el paquete `test_automation_contract
++ test_module_intro + test_evidence_menu + test_forensics_menu_flow +
+test_reports_evidence_contract` 146 OK;
+`python3 -m unittest tests.test_manager_ui_input -v` 14 OK y
+`git status --short` solo con los ficheros de la tarea (limpio tras el
+commit). Límites: sin push ni merge, sin
+`tests/run_tests.sh` sobre este checkout, sin red/sudo/hojas reales ni
+datos reales (todo sintético o stubs); `test_cross_documentation`
+(11 errores `FileNotFoundError` en `/source/...`) y `test_cross_local`
+(1 fallo + 11 errores del worker aislado) quedan idénticos a la línea
+base —bloqueadas por el aislador de automatización, no verdes—.
+Minor aparcados, sin corregir: POSIX no restaurado simétrico, aserción
+muerta «MÓDULO 05» y falta `skipUnless(pty.fork)` para Windows/Git Bash
+(T2); `UI_LAST_*` se inicializa tras las
+rutas 08/10/api_keys, `unset UI_NO_PAUSE` toca la variable del llamador
+y `local marca` duplicado (T3); `omitidas`/`no ejecutadas` no disjuntos,
+`UI_LAST_RC` sin reset en fases saltadas y «¿Continuar?» también tras la
+última fase (T4); comentario de cabecera de `_prompt_type_ok` y `  !  `
+con espacios sin cancelar en huecos literales (T6); par de consulta
+vacío final perdido en un resumen de URL (T7); fallo transitorio de
+`find` cacheado, `.sh` con `run_all` contado pero no listado y error
+crudo de `source` antes del mensaje claro (T8); `ui_reset_interrupt` en
+`$( )` sin efecto en el padre y resguardo repetido en cinco bibliotecas
+(T9a); ruido sin `dirname` en PATH, `ui_reset_interrupt` sin resguardo
+tras 130 en evidence/dependencies, hoja 08/10 desde su menú sin pausa
+(previo) y `ai_menu.bash` sin cambios por no tener lecturas interactivas
+(T9b); prompt de la lista sin anunciar `E`, `E` sin los avisos
+de esquema/BRUTE ni la confirmación de `run_all`, y faltan pruebas de
+prefijo hermano y de `e` minúscula (T10); stderr del motor descartado
+con rc 0/3, temporal filtrado ante SIGINT, sin pruebas del recibo rc 3
+ni de la cabecera suprimida, prueba del guardián textual por mandato y
+rc de `dependencies_menu` ignorado por el bucle principal (T11).
+
 **IoT y soporte portátil en 08_Forensics, 2026-11-19 — integrado en
 `develop`, sin push:** nueva carpeta `08_Forensics/iot/` con cuatro hojas que
 modernizan un proyecto Python 2 que vivía fuera del repo (adquisición de USB/SD,

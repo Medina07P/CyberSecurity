@@ -21,14 +21,22 @@ class HardwareTests(unittest.TestCase):
     def test_meminfo_missing_returns_zero(self):
         self.assertEqual(hardware.read_mem_available_gib("/no/existe/meminfo"), 0.0)
 
-    def test_recommend_tiers(self):
-        r = hardware.recommend_model
-        self.assertIn("1b", r(2.0, False).model)
-        self.assertIn("3b", r(3.6, False).model)
-        self.assertIn("7b", r(10, False).model)
-        self.assertIn("14b", r(20, False).model)
-        self.assertIn(r(4, True).model, (hardware.MODEL_3B, hardware.MODEL_7B, hardware.MODEL_14B))
-        self.assertEqual(r(1.0, True).model, hardware.MODEL_3B)
+    def test_recommend_small_generator_for_every_memory_tier(self):
+        for mem in (1, 4, 10, 20):
+            rec = hardware.recommend_model(mem, False)
+            self.assertEqual(rec.model, hardware.MODEL_SMALL)
+            self.assertEqual(rec.model, "qwen2.5-coder:0.5b")
+            self.assertIn("fichas", rec.reason)
+            self.assertEqual(rec.pull_command, "ollama pull qwen2.5-coder:0.5b")
+
+    def test_recommend_embeddings_default_and_light(self):
+        rec = hardware.recommend_embeddings()
+        self.assertEqual(rec.model, "paraphrase-multilingual")
+        self.assertEqual(rec.pull_command, "ollama pull paraphrase-multilingual")
+        self.assertIn("563", rec.size_label)
+        light = hardware.recommend_embeddings(light=True)
+        self.assertEqual(light.model, "all-minilm")
+        self.assertEqual(light.pull_command, "ollama pull all-minilm")
 
     def test_pull_command_matches_model(self):
         for mem in (1, 4, 10, 20):
@@ -68,10 +76,11 @@ class HardwareTests(unittest.TestCase):
         self.assertIn("ROCm", rec.reason)
         self.assertIn("HSA_OVERRIDE_GFX_VERSION", rec.reason)
 
-    def test_recommend_amd_bumps_small_memory_like_nvidia(self):
-        self.assertEqual(hardware.recommend_model(1.0, False, amd_gpu=True).model,
-                         hardware.MODEL_3B)
-        self.assertIn("GPU AMD", hardware.recommend_model(1.0, False, amd_gpu=True).reason)
+    def test_recommend_amd_keeps_small_model_and_rocm_caveat(self):
+        rec = hardware.recommend_model(1.0, False, amd_gpu=True)
+        self.assertEqual(rec.model, hardware.MODEL_SMALL)
+        self.assertIn("GPU AMD", rec.reason)
+        self.assertIn("ROCm", rec.reason)
 
     def test_recommend_without_amd_has_no_rocm_text(self):
         self.assertNotIn("ROCm", hardware.recommend_model(20, False).reason)
@@ -98,6 +107,18 @@ class ConfigTests(unittest.TestCase):
             cfg = config.load(p)
             self.assertEqual(cfg["turnos_literales"], config.DEFAULTS["turnos_literales"])
             self.assertEqual(cfg["top_k"], config.DEFAULTS["top_k"])
+
+    def test_defaults_target_small_generator_and_embeddings(self):
+        self.assertEqual(config.DEFAULTS["modelo"], "qwen2.5-coder:0.5b")
+        self.assertEqual(config.DEFAULTS["modelo_embeddings"], "paraphrase-multilingual")
+        self.assertIs(config.DEFAULTS["usar_embeddings"], True)
+        self.assertEqual(config.DEFAULTS["top_k"], 3)
+
+    def test_wrong_typed_usar_embeddings_falls_back_to_true(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "ai.yaml"
+            p.write_text("usar_embeddings: si\n", encoding="utf-8")
+            self.assertIs(config.load(p)["usar_embeddings"], True)
 
     def test_default_path_honors_env(self):
         old = os.environ.get("AI_CONFIG")

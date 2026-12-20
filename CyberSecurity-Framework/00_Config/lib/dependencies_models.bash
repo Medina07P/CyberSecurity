@@ -11,6 +11,13 @@ _dependencies_models_self_dir="${_dependencies_models_self%/*}"
 DEPENDENCIES_MODELS_LIB_DIR="$(cd "$_dependencies_models_self_dir" && pwd)"
 unset _dependencies_models_self _dependencies_models_self_dir
 
+# La capa de entrada (ui_ask/ui_read_line/…) vive en prompt.bash; en el gestor
+# siempre está cargada. Si esta biblioteca se carga sola, cargarla sin ruido.
+# Las pruebas la cargan sola, también en subshells con PATH cerrado.
+if ! declare -F ui_ask >/dev/null 2>&1 && [[ -f "$DEPENDENCIES_MODELS_LIB_DIR/prompt.bash" ]]; then
+    source "$DEPENDENCIES_MODELS_LIB_DIR/prompt.bash"
+fi
+
 declare -gA DEPENDENCIES_MODEL_CATALOG=(
     [general:1b]='0.7|2|llama3.2:1b'
     [general:3b]='1.9|3|qwen2.5:3b'
@@ -93,9 +100,10 @@ dependencies_offer_model_catalog() {
         printf '  %d) %s — %s\n' "$i" "$etiqueta" "$descripcion" >&2
     done < <(dependencies_model_rows)
     printf '  0) No descargar ningún modelo ahora\n' >&2
-    printf 'Elige una opción [0-%d]: ' "$i" >&2
-    local eleccion; IFS= read -r eleccion
-    [[ "$eleccion" =~ ^[0-9]+$ ]] && (( eleccion >= 1 && eleccion <= i )) || return 0
+    local eleccion= rc=0
+    ui_ask eleccion "Elige una opción [0-$i]: " || rc=$?
+    (( rc == 130 )) && { ui_reset_interrupt; return 0; }
+    [[ $rc == 0 && "$eleccion" =~ ^[0-9]+$ ]] && (( eleccion >= 1 && eleccion <= i )) || return 0
     fila="${filas[$((eleccion - 1))]}"
 
     local tamano
@@ -108,8 +116,9 @@ dependencies_offer_model_catalog() {
         else
             local j=0
             for j in "${!tamanos[@]}"; do printf '  %s\n' "${tamanos[$j]}" >&2; done
-            printf 'Tamaño (de los listados arriba): ' >&2
-            IFS= read -r tamano
+            local tamano_rc=0
+            ui_ask tamano 'Tamaño (de los listados arriba): ' || tamano_rc=$?
+            (( tamano_rc == 130 )) && ui_reset_interrupt
         fi
     fi
     local datos; datos=$(dependencies_model_lookup "$fila" "$tamano") || {
@@ -123,9 +132,10 @@ dependencies_offer_model_catalog() {
     local disponible; disponible=$(dependencies_mem_check "$ram")
     if [[ $? -ne 0 ]]; then
         printf 'Este modelo (%s GB, necesita ~%s GiB libres) no entra en la RAM libre de esta máquina (~%s GiB).\n' "$gb" "$ram" "$disponible" >&2
-        printf 'Escribe CONTINUAR_IGUAL para forzarlo a sabiendas (puede ir muy lento o colgarse); cualquier otra entrada cancela solo esta descarga: ' >&2
-        local forzar; IFS= read -r forzar
-        [[ "$forzar" == 'CONTINUAR_IGUAL' ]] || { printf 'Descarga de modelo cancelada; puedes elegir otro tamaño.\n' >&2; return 0; }
+        local forzar= forzar_rc=0
+        ui_ask forzar 'Escribe CONTINUAR_IGUAL para forzarlo a sabiendas (puede ir muy lento o colgarse); cualquier otra entrada cancela solo esta descarga: ' || forzar_rc=$?
+        (( forzar_rc == 130 )) && { ui_reset_interrupt; forzar_rc=1; }
+        [[ $forzar_rc == 0 && "$forzar" == 'CONTINUAR_IGUAL' ]] || { printf 'Descarga de modelo cancelada; puedes elegir otro tamaño.\n' >&2; return 0; }
     fi
     dependencies_pull_model "$pull_id"
 }

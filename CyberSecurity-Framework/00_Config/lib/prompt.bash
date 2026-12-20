@@ -90,6 +90,22 @@ _prompt_type_ok() {
                 (( part >= 1 && part <= 65535 )) || return 1
             done
             ;;
+        DOMINIO)
+            # Cada etiqueta separada por '.' encaja en el patrón; ninguna vacía.
+            local rest="$v"
+            while [[ "$rest" == *.* ]]; do
+                part=${rest%%.*}
+                rest=${rest#*.}
+                [[ -n "$part" ]] || return 1
+                [[ "$part" =~ ^[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?$ ]] || return 1
+            done
+            [[ -n "$rest" ]] || return 1
+            [[ "$rest" =~ ^[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?$ ]] || return 1
+            ;;
+        URL)
+            # Esquema http:// o https:// y ningún espacio en blanco.
+            [[ "$v" =~ ^https?://[^[:space:]]+$ ]] || return 1
+            ;;
     esac
     return 0
 }
@@ -106,29 +122,35 @@ _prompt_validate() {
 # Literal input boundary: no echo for secrets; no whitespace trimming/splitting.
 # The destination is a caller-local variable (Bash dynamic scope).
 _prompt_read_literal() {
+    # Lee por la capa de entrada: descarta lo tecleado antes del prompt,
+    # --secret cierra la línea en stderr y Ctrl+C devuelve 130 tal cual.
     if [[ "$1" == CONTRASENA ]]; then
-        local read_rc
-        IFS= read -r -s "$2"
-        read_rc=$?
-        printf '\n' >&2
-        return "$read_rc"
+        ui_read_line "$2" --secret
+        return $?
     fi
-    IFS= read -r "$2"
+    ui_read_line "$2"
 }
 
 # Closed SMB/PSExec full-list adapter. Selecting an entry never grants execution.
 # stdout is exclusively argv (one literal field per line), like prompt_for_slots.
 _prompt_stable_tool() {
     local script="$1" rel="$2" choice value line pos name kind type target def identity
+    local rc_read
     local -a out=() slotlines=()
     printf '\n1. Preview sin operación (predeterminado)\n2. Ejecutar con posiciones explícitas\n3. Generar lanzador NUEVO\n0. Cancelar\nModo [1]: ' >&2
-    IFS= read -r choice || return 2
+    rc_read=0
+    ui_read_line choice || rc_read=$?
+    if (( rc_read == 130 )); then return 130; fi
+    if (( rc_read != 0 )); then return 2; fi
     case "$choice" in
         ''|1) printf '%s\n' --preview; return 0 ;;
         0|'!') return 1 ;;
         3)
             printf 'Destino NUEVO fuera del framework (0 o ! cancela): ' >&2
-            _prompt_read_literal FICHERO value || return 2
+            _prompt_read_literal FICHERO value
+            rc_read=$?
+            if (( rc_read == 130 )); then return 130; fi
+            if (( rc_read != 0 )); then return 2; fi
             [[ "$value" != 0 && "$value" != '!' ]] || return 1
             _prompt_universal_ok "$value" || return 1
             printf '%s\n' --generate "$value"
@@ -156,14 +178,17 @@ _prompt_stable_tool() {
             printf '➜ %s (0 o ! cancela): ' "$(_prompt_label "$name" "$type")" >&2
         fi
         value=''
-        _prompt_read_literal "$type" value || return 2
+        _prompt_read_literal "$type" value
+        rc_read=$?
+        if (( rc_read == 130 )); then return 130; fi
+        if (( rc_read != 0 )); then return 2; fi
         [[ "$value" != 0 && "$value" != '!' ]] || return 1
         [[ "$pos" != 1 || -n "$value" ]] || value="$def"
         if [[ -z "$value" && "$kind" == opcional ]]; then
             continue
         fi
-        # Password/command may begin with '-' and contain literal spaces. This
-        # exception is ONLY for this closed adapter; leaf validation stays final.
+        # Password/command may begin with '-' and contain literal spaces, like
+        # the generic slot loop; leaf validation stays final.
         if [[ "$type" == CONTRASENA || "$name" == COMANDO ]]; then
             [[ -n "$value" && ! "$value" =~ [[:cntrl:]] ]] || return 1
         else
@@ -176,11 +201,16 @@ _prompt_stable_tool() {
 
 # prompt_for_slots <script> <ruta-relativa>
 #   stdout: valores, uno por línea
-#   return: 0 ok | 1 cancelado por el usuario | 2 fin de entrada
+#   return: 0 ok | 1 cancelado por el usuario (!) | 2 fin de entrada
+#   | 130 interrumpido. Sin límite de intentos; un obligatorio vacío repregunta.
 prompt_for_slots() {
     local script="$1" rel="$2"
-    local mode usage example target def value prompt attempt
-    local pos name kind type line
+    local mode usage example target def value prompt read_rc
+    local pos name kind type line up msg
+    local errores avisado secret literal ord n
+    local ex_rest ex_cmd ex_tok ex_line
+    local -a slotlines=() out=() ex_tokens=() rebuilt=()
+    local -a defaults=()
 
     mode=$(params_mode "$script" "$rel")
     if [[ "$mode" == stable ]]; then
@@ -188,8 +218,8 @@ prompt_for_slots() {
         return $?
     fi
     # A closed consumer under any other lexical identity (absolute path, extra
-    # prefix) must never fall into the generic slot loop: that loop echoes the
-    # secret and trims whitespace. Refuse explicitly instead of degrading mode.
+    # prefix) must never fall into the generic slot loop. Refuse explicitly
+    # instead of degrading mode.
     if params_is_stable_identity "${rel:-$script}"; then
         printf '✖ %s: identidad no canónica; usa la ruta relativa exacta al framework. No se piden credenciales por la vía genérica.\n' \
             "${rel:-$script}" >&2
@@ -200,28 +230,61 @@ prompt_for_slots() {
     usage=$(params_usage "$script" 2>/dev/null) || usage=""
     example=$(params_example "$script" 2>/dev/null) || example=""
 
+    mapfile -t slotlines < <(params_slots "$script")
+    local slot_count=${#slotlines[@]}
+
+    # ─── Cabecera: Ejemplo con la posición CONTRASENA como [oculto] ───
+    # Si el número de tokens no cuadra con los huecos, se omite la línea.
+    ex_line=""
+    if [[ -n "$example" && $slot_count -gt 0 ]]; then
+        ex_rest=$(printf '%s' "$example" | sed -E 's/^.*\.(sh|py|ps1)//')
+        ex_cmd=${example%"$ex_rest"}
+        ex_tokens=()
+        read -r -a ex_tokens <<< "$ex_rest"
+        if (( ${#ex_tokens[@]} == slot_count )); then
+            rebuilt=("${ex_tokens[@]}")
+            ord=0
+            for line in "${slotlines[@]}"; do
+                IFS='|' read -r pos name kind type <<< "$line"
+                [[ "$type" == CONTRASENA ]] && rebuilt[ord]="[oculto]"
+                ord=$((ord + 1))
+            done
+            ex_line="$ex_cmd"
+            for ex_tok in "${rebuilt[@]}"; do
+                ex_line+=" $ex_tok"
+            done
+            ex_line=${ex_line% }
+        fi
+    fi
+
     {
         printf '\nEste script necesita datos\n'
         printf -- '────────────────────────────────────────────────────────\n'
         [[ -n "$usage" ]] && printf '  Uso: %s\n' "$usage"
-        [[ -n "$example" ]] && printf '  Ej.: %s\n' "$example"
+        [[ -n "$ex_line" ]] && printf '  Ej.: %s\n' "$ex_line"
         printf '\n'
     } >&2
 
     # ─── Modo manual: el script usa banderas o subcomandos ───
     if [[ "$mode" == "manual" ]]; then
         printf '➜ Escribe los argumentos completos (vacío para cancelar): ' >&2
-        if ! IFS= read -r line; then
+        read_rc=0
+        ui_read_line line || read_rc=$?
+        if (( read_rc == 130 )); then
+            return 130
+        fi
+        if (( read_rc != 0 )); then
             return 2
         fi
         line=$(printf '%s' "$line" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+        # `!` a solas cancela; la lectura mecánica no cambia.
+        [[ "$line" == "!" ]] && { printf 'Cancelado.\n' >&2; return 1; }
         [[ -z "$line" ]] && return 1
         split_args "$line"
         return 0
     fi
 
     # ─── Valores por defecto del Ejemplo: ───────────────────
-    local -a defaults=()
     local has_example=0
     if ! params_is_dangerous "$rel"; then
         if mapfile -t defaults < <(params_example_values "$script"); then
@@ -234,15 +297,24 @@ prompt_for_slots() {
 
     target=$(session_target)
 
-    local -a slotlines=() out=()
-    mapfile -t slotlines < <(params_slots "$script")
-    ((${#slotlines[@]})) || return 0
+    (( slot_count )) || return 0
 
+    n=0
     for line in "${slotlines[@]}"; do
         IFS='|' read -r pos name kind type <<< "$line"
+        n=$((n + 1))
+
+        # type siempre por params_type_of (nombre del hueco).
+        type=$(params_type_of "$name")
+        up=$(printf '%s' "$name" | tr '[:lower:]' '[:upper:]')
+
+        secret=0; literal=0
+        [[ "$type" == CONTRASENA ]] && secret=1
+        (( secret )) && literal=1
+        [[ "$up" == COMANDO ]] && literal=1
 
         def=""
-        [[ "$has_example" == "1" ]] && def="${defaults[$((pos - 1))]:-}"
+        [[ "$has_example" == "1" ]] && def="${defaults[$((n - 1))]:-}"
 
         case "$type" in
             IP|DOMINIO)
@@ -253,6 +325,9 @@ prompt_for_slots() {
                 ;;
         esac
 
+        # Un hueco CONTRASENA nunca toma valor por defecto de Ejemplo:.
+        (( secret )) && def=""
+
         prompt=$(_prompt_label "$name" "$type")
 
         if [[ -n "$def" ]]; then
@@ -261,30 +336,73 @@ prompt_for_slots() {
             printf '➜ %s: ' "$prompt" >&2
         fi
 
-        attempt=0
-        value=""
+        errores=0; avisado=0; value=""
         while :; do
-            if ! IFS= read -r value; then
+            # Lectura: ui_read_line si la capa de entrada está lista; si no,
+            # IFS= read -r. Secretos sin eco. rc130 tal cual; EOF -> 2.
+            if [[ "${UI_READY:-0}" == 1 ]]; then
+                if (( secret )); then
+                    ui_read_line value --secret
+                else
+                    ui_read_line value
+                fi
+            else
+                IFS= read -r value
+            fi
+            read_rc=$?
+            if (( read_rc == 130 )); then
+                return 130
+            fi
+            if (( read_rc != 0 )); then
                 return 2
             fi
-            value=$(printf '%s' "$value" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+
+            # `!` a solas en cualquier hueco cancela.
+            if [[ "$value" == "!" ]]; then
+                printf 'Cancelado.\n' >&2
+                return 1
+            fi
+
+            # Recorte solo si no es CONTRASENA ni COMANDO; los secretos conservan literal.
+            if (( ! literal )); then
+                value=$(printf '%s' "$value" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+                if [[ "$value" == "!" ]]; then
+                    printf 'Cancelado.\n' >&2
+                    return 1
+                fi
+            fi
+
             [[ -z "$value" ]] && value="$def"
 
+            msg=""
             if [[ -z "$value" ]]; then
+                # Vacío obligatorio sin defecto: vuelve a preguntar; solo `!` cancela.
                 if [[ "$kind" == "opcional" ]]; then
+                    value=""
                     break
                 fi
-                printf '  ✖ Hace falta un valor.\n' >&2
+                msg='  ✖ Hace falta un valor.'
+            elif (( literal )); then
+                # No vacío (ya comprobado) y sin caracteres de control.
+                if [[ "$value" =~ [[:cntrl:]] ]]; then
+                    msg="  ✖ Valor no admitido para $name."
+                fi
+            elif [[ "$value" == -* ]]; then
+                msg='  ✖ No puede empezar por «-»: la herramienta lo leería como una opción.'
             elif ! _prompt_validate "$type" "$value"; then
-                printf '  ✖ Valor no admitido para %s.\n' "$name" >&2
-            else
+                msg="  ✖ Valor no admitido para $name."
+            fi
+
+            if [[ -z "$msg" ]]; then
                 break
             fi
 
-            attempt=$((attempt + 1))
-            if (( attempt >= 3 )); then
-                printf '  ✖ Demasiados intentos, cancelado.\n' >&2
-                return 1
+            printf '%s\n' "$msg" >&2
+            errores=$((errores + 1))
+            # A partir del tercer error, una vez por hueco: cómo cancelar.
+            if (( errores >= 3 && avisado == 0 )); then
+                printf '  Escribe ! para cancelar.\n' >&2
+                avisado=1
             fi
             printf '➜ %s: ' "$prompt" >&2
         done
@@ -302,3 +420,82 @@ prompt_for_slots() {
     printf '%s\n' "${out[@]}"
     return 0
 }
+
+# ─── Capa de entrada ───────────────────────────────────────
+
+# Instala el trap de INT: la interrupción se anota en una bandera y la lectura
+# en curso devuelve 130; ninguna función aborta el proceso por su cuenta.
+ui_install_int_trap() {
+    UI_INTERRUPTED=0
+    trap 'UI_INTERRUPTED=1; printf "\n" >&2; [[ -t 0 ]] && stty echo 2>/dev/null' INT
+}
+
+ui_reset_interrupt() {
+    UI_INTERRUPTED=0
+}
+
+# 0 si hubo interrupción pendiente; 1 si no.
+ui_interrupted() {
+    [[ -n "${UI_INTERRUPTED:-}" && "${UI_INTERRUPTED:-0}" != 0 ]]
+}
+
+# Descarta lo tecleado antes de tiempo. Sin terminal no hay nada que tirar.
+ui_flush_typeahead() {
+    [[ -t 0 ]] || return 0
+    while IFS= read -r -t 0.01 -n 1 _; do :; done
+    return 0
+}
+
+# ui_read_line <var> [--secret] [--no-flush]
+#   --secret    no muestra lo tecleado y cierra la línea en stderr
+#   --no-flush  interno de ui_ask: el descarte ya se hizo antes del prompt
+#   return: 0 línea leída | 1 EOF | 130 interrumpido
+ui_read_line() {
+    local var="$1" secret=0 rc=0 posix_prev=0
+    [[ ${2:-} == --secret ]] && secret=1
+    [[ ${3:-} == --no-flush ]] || ui_flush_typeahead
+    # Bash solo interrumpe `read` con un SIGINT atrapado en modo POSIX
+    # (documentado desde Bash 4.2): así Ctrl+C devuelve 128+2 en vez de
+    # seguir esperando. Se activa solo durante la lectura y se restaura el
+    # estado previo para no cambiar el modo del resto del gestor.
+    [[ -o posix ]] && posix_prev=1
+    set -o posix
+    if (( secret )); then
+        IFS= read -rs "$var"
+        rc=$?
+    else
+        IFS= read -r "$var"
+        rc=$?
+    fi
+    (( posix_prev )) || set +o posix
+    (( secret )) && printf '\n' >&2
+    [[ $rc -gt 128 ]] && return 130
+    return "$rc"
+}
+
+# ui_ask <var> <prompt> [--secret]: descarta, pregunta por stderr y lee.
+ui_ask() {
+    ui_flush_typeahead
+    printf '%s' "$2" >&2
+    ui_read_line "$1" "${3:-}" --no-flush
+}
+
+# ui_pause [texto]: espera un Enter; sin entrada devuelve 1.
+ui_pause() {
+    ui_ask _ "${1:-Presiona Enter para continuar...} "
+}
+
+# ui_confirm <pregunta> [--defecto-no]: 0 sí | 1 no/EOF | 130 interrupción.
+ui_confirm() {
+    local answer rc=0
+    ui_ask answer "$1 (s/N): "
+    rc=$?
+    (( rc == 130 )) && return 130
+    (( rc != 0 )) && return 1
+    case "$answer" in
+        s|S|si|Si|SI|sí|Sí) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+UI_READY=1

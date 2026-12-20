@@ -10,10 +10,10 @@ cd "$FRAMEWORK_DIR" || exit 1
 
 # Librería del gestor: parser de Uso:, sesión del objetivo, estado de fases
 LIB_DIR="$FRAMEWORK_DIR/00_Config/lib"
-if [[ ! -f "$LIB_DIR/prompt.bash" ]]; then
-    echo "✖ Falta la librería del gestor en $LIB_DIR" >&2
-    exit 1
-fi
+
+# Guardia de versión: se requieren arrays asociativos (declare -gA), etc.
+[[ ${BASH_VERSINFO[0]:-0} -ge 4 ]] || { echo "✖ Se requiere Bash 4 o superior; versión actual: ${BASH_VERSION:-desconocida}." >&2; exit 1; }
+
 source "$LIB_DIR/params.bash"
 source "$LIB_DIR/session.bash"
 source "$LIB_DIR/phase_status.bash"
@@ -32,6 +32,49 @@ source "$LIB_DIR/evidence_menu.bash"
 source "$LIB_DIR/dependencies.bash"
 source "$LIB_DIR/dependencies_models.bash"
 source "$LIB_DIR/ai_menu.bash"
+
+# require_lib <fichero> <función-centinela>: verifica que la biblioteca existe
+# y define su función; mensajes en stderr, devuelve 1. No sale por sí misma.
+require_lib() {
+    local file="$1" sentinel="$2"
+    local lib_path
+    if [[ "$file" == /* ]]; then
+        lib_path="$file"
+    else
+        lib_path="$LIB_DIR/$file"
+    fi
+    local shown="${lib_path#"$FRAMEWORK_DIR"/}"
+    if [[ ! -f "$lib_path" ]]; then
+        printf '✖ Falta la biblioteca %s\n' "$shown" >&2
+        return 1
+    fi
+    if ! declare -F "$sentinel" >/dev/null 2>&1; then
+        printf '✖ La biblioteca %s no define %s\n' "$shown" "$sentinel" >&2
+        return 1
+    fi
+    return 0
+}
+
+# Caché de contadores del menú; invalidable con counts_invalidate.
+declare -gA _COUNTS_CACHE=()
+
+# Arranque verificado (solo al ejecutar, no al cargar con source): exige solo
+# las cuatro bibliotecas que necesita el primer menú; el resto se comprueba
+# donde se usa por primera vez con require_lib.
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    _CORE_LIBS=(
+        'params.bash params_mode'
+        'session.bash session_target'
+        'phase_status.bash phase_state'
+        'prompt.bash prompt_for_slots'
+    )
+    for _core_spec in "${_CORE_LIBS[@]}"; do
+        if ! require_lib "${_core_spec%% *}" "${_core_spec##* }"; then
+            exit 1
+        fi
+    done
+    unset _core_spec _CORE_LIBS
+fi
 
 # Colores
 RED='\033[0;31m'
@@ -74,52 +117,109 @@ show_banner() {
     echo ""
 }
 
+# count_scripts <dir> / count_files <dir>: contadores del menú con caché.
+# Excluyen lib/, tests/, scans/, results/, __pycache__ y *.bak; count_scripts
+# solo cuenta .sh/.py/.ps1 (todos los run_all_*.sh incluidos). Emiten el número
+# en stdout y lo dejan en _COUNT_RESULT; cachean en _COUNTS_CACHE (clave
+# "modo:dir") en el shell actual. counts_invalidate limpia la caché.
+counts_invalidate() {
+    _COUNTS_CACHE=()
+}
+
+count_files() {
+    local dir="$1" key="files:$1" n=0
+    if [[ -n "${_COUNTS_CACHE[$key]+_}" ]]; then
+        _COUNT_RESULT=${_COUNTS_CACHE[$key]}
+        printf '%s\n' "${_COUNTS_CACHE[$key]}"
+        return 0
+    fi
+    if [[ -d "$dir" ]]; then
+        n=$(find "$dir" -type f \
+                -not -path '*/lib/*' -not -path '*/tests/*' \
+                -not -path '*/scans/*' -not -path '*/results/*' \
+                -not -path '*/__pycache__/*' 2>/dev/null | wc -l)
+        n=${n//[[:space:]]/}
+    fi
+    _COUNT_RESULT=$n
+    _COUNTS_CACHE[$key]=$n
+    printf '%s\n' "$n"
+}
+
+count_scripts() {
+    local dir="$1" key="scripts:$1" n=0
+    if [[ -n "${_COUNTS_CACHE[$key]+_}" ]]; then
+        _COUNT_RESULT=${_COUNTS_CACHE[$key]}
+        printf '%s\n' "${_COUNTS_CACHE[$key]}"
+        return 0
+    fi
+    if [[ -d "$dir" ]]; then
+        n=$(find "$dir" -type f \
+                \( -name '*.sh' -o -name '*.py' -o -name '*.ps1' \) \
+                -not -name '*.bak' \
+                -not -path '*/lib/*' -not -path '*/tests/*' \
+                -not -path '*/scans/*' -not -path '*/results/*' \
+                -not -path '*/__pycache__/*' 2>/dev/null | wc -l)
+        n=${n//[[:space:]]/}
+    fi
+    _COUNT_RESULT=$n
+    _COUNTS_CACHE[$key]=$n
+    printf '%s\n' "$n"
+}
+
+# Fila de módulo: llama a los contadores en el shell actual (caché persistente).
+_status_row() {
+    local name="$1" mod="$2" nf ns padded
+    count_files "$mod" >/dev/null; nf=$_COUNT_RESULT
+    count_scripts "$mod" >/dev/null; ns=$_COUNT_RESULT
+    padded=$(printf '%*s' "$(( 20 - ${#name} ))" '')
+    echo -e "  ${GREEN}${name}${NC}${padded}▪ $(printf '%4s' "$nf") archivos  |  ⚙ $(printf '%3s' "$ns") scripts"
+}
+
 show_module_status() {
     echo -e "${YELLOW}━━━ MÓDULOS DISPONIBLES ━━━${NC}"
     echo ""
-    
-    count_files() {
-        if [[ -d "$1" ]]; then
-            find "$1" -type f 2>/dev/null | wc -l
-        else
-            echo "0"
-        fi
-    }
-    
-    count_scripts() {
-        if [[ -d "$1" ]]; then
-            find "$1" -name "*.sh" -o -name "*.py" -o -name "*.ps1" 2>/dev/null | wc -l
-        else
-            echo "0"
-        fi
-    }
-    
-    echo -e "  ${GREEN}00_Config${NC}           ▪ $(printf '%4s' "$(count_files 00_Config)") archivos  |  ⚙ $(printf '%3s' "$(count_scripts 00_Config)") scripts"
-    echo -e "  ${GREEN}01_OSINT${NC}            ▪ $(printf '%4s' "$(count_files 01_OSINT)") archivos  |  ⚙ $(printf '%3s' "$(count_scripts 01_OSINT)") scripts"
-    echo -e "  ${GREEN}02_Recon${NC}            ▪ $(printf '%4s' "$(count_files 02_Recon)") archivos  |  ⚙ $(printf '%3s' "$(count_scripts 02_Recon)") scripts"
-    echo -e "  ${GREEN}03_Scanners${NC}         ▪ $(printf '%4s' "$(count_files 03_Scanners)") archivos  |  ⚙ $(printf '%3s' "$(count_scripts 03_Scanners)") scripts"
-    echo -e "  ${GREEN}04_Enumeration${NC}      ▪ $(printf '%4s' "$(count_files 04_Enumeration)") archivos  |  ⚙ $(printf '%3s' "$(count_scripts 04_Enumeration)") scripts"
-    echo -e "  ${GREEN}05_Exploitation${NC}     ▪ $(printf '%4s' "$(count_files 05_Exploitation)") archivos  |  ⚙ $(printf '%3s' "$(count_scripts 05_Exploitation)") scripts"
-    echo -e "  ${GREEN}06_PostExploitation${NC} ▪ $(printf '%4s' "$(count_files 06_PostExploitation)") archivos  |  ⚙ $(printf '%3s' "$(count_scripts 06_PostExploitation)") scripts"
-    echo -e "  ${GREEN}07_Wireless${NC}         ▪ $(printf '%4s' "$(count_files 07_Wireless)") archivos  |  ⚙ $(printf '%3s' "$(count_scripts 07_Wireless)") scripts"
-    echo -e "  ${GREEN}08_Forensics${NC}        ▪ $(printf '%4s' "$(count_files 08_Forensics)") archivos  |  ⚙ $(printf '%3s' "$(count_scripts 08_Forensics)") scripts"
-    echo -e "  ${GREEN}09_Automation${NC}       ▪ $(printf '%4s' "$(count_files 09_Automation)") archivos  |  ⚙ $(printf '%3s' "$(count_scripts 09_Automation)") scripts"
-    echo -e "  ${GREEN}10_Evidence${NC}         ▪ $(printf '%4s' "$(count_files 10_Evidence)") archivos  |  ⚙ $(printf '%3s' "$(count_scripts 10_Evidence)") scripts"
-    echo -e "  ${GREEN}11_Reports${NC}          ▪ $(printf '%4s' "$(count_files 11_Reports)") archivos  |  ⚙ $(printf '%3s' "$(count_scripts 11_Reports)") scripts"
-    echo -e "  ${GREEN}12_Knowledge_Base${NC}   ▪ $(printf '%4s' "$(count_files 12_Knowledge_Base)") archivos  |  ⚙ $(printf '%3s' "$(count_scripts 12_Knowledge_Base)") scripts"
-    echo -e "  ${GREEN}13_Labs${NC}             ▪ $(printf '%4s' "$(count_files 13_Labs)") archivos  |  ⚙ $(printf '%3s' "$(count_scripts 13_Labs)") scripts"
+
+    _status_row "00_Config"         00_Config
+    _status_row "01_OSINT"          01_OSINT
+    _status_row "02_Recon"          02_Recon
+    _status_row "03_Scanners"       03_Scanners
+    _status_row "04_Enumeration"    04_Enumeration
+    _status_row "05_Exploitation"   05_Exploitation
+    _status_row "06_PostExploitation" 06_PostExploitation
+    _status_row "07_Wireless"       07_Wireless
+    _status_row "08_Forensics"      08_Forensics
+    _status_row "09_Automation"     09_Automation
+    _status_row "10_Evidence"       10_Evidence
+    _status_row "11_Reports"        11_Reports
+    _status_row "12_Knowledge_Base" 12_Knowledge_Base
+    _status_row "13_Labs"           13_Labs
     echo ""
 }
 
 # ─── Utilidades ────────────────────────────────────────────
 
 pause() {
+    if [[ ${UI_READY:-0} == 1 ]]; then
+        # Tras Ctrl+C en un comando externo la pausa no debe exigir otro Enter:
+        # la lista se redibuja sola. Los llamadores no comprueban su código.
+        if ui_interrupted; then
+            ui_reset_interrupt
+            return 0
+        fi
+        ui_pause
+        ui_reset_interrupt
+        return 0
+    fi
     echo -e "\n${YELLOW}Presiona Enter para continuar...${NC}"
     IFS= read -r _ || return 0
 }
 
 # Confirmación explícita. Devuelve 1 si dice que no o si se cierra la entrada.
 ask_confirm() {
+    if [[ ${UI_READY:-0} == 1 ]]; then
+        ui_confirm "$1"
+        return $?
+    fi
     local question="$1" answer
     echo -ne "${WHITE}${question} (s/N): ${NC}"
     IFS= read -r answer || return 1
@@ -162,7 +262,8 @@ change_target() {
     local -a lista=()
     mapfile -t lista < <(targets_from_config)
 
-    local nuevo="" sel="" entry="" i=1
+    local nuevo="" sel="" entry="" i=1 rc_read=0 posix_prev=0
+    local prompt='Elige un número, o pulsa Enter para escribirlo (! para cancelar): '
     if [[ ${#lista[@]} -gt 0 ]]; then
         echo -e "${YELLOW}Objetivos de 00_Config/targets.txt:${NC}"
         echo ""
@@ -173,31 +274,97 @@ change_target() {
         echo ""
         echo -e "  ${GREEN}0${NC}) Escribir otro objetivo"
         echo ""
-        echo -ne "${BOLD}Elige un número, o pulsa Enter para escribirlo: ${NC}"
-        IFS= read -r sel || return 0
 
-        if [[ "$sel" =~ ^[0-9]+$ ]] && (( sel >= 1 && sel <= ${#lista[@]} )); then
-            entry="${lista[$((sel - 1))]}"
-            if session_set_target "${entry%%|*}"; then
-                echo -e "\n${GREEN}✔ Objetivo guardado: ${entry%%|*}${NC}"
+        # Selección con reintentos: ! cancela, vacío escribe otro objetivo,
+        # número fuera de rango repregunta (no cae en «nuevo objetivo»).
+        while :; do
+            if [[ ${UI_READY:-0} == 1 ]]; then
+                rc_read=0
+                ui_ask sel "$prompt" || rc_read=$?
+                if (( rc_read == 130 )); then
+                    ui_reset_interrupt
+                    return 0
+                fi
+                if (( rc_read != 0 )); then
+                    return 0   # EOF
+                fi
+            else
+                echo -ne "${BOLD}${prompt}${NC}"
+                IFS= read -r sel || return 0
             fi
-            pause
-            return 0
-        fi
+
+            if [[ "$sel" == '!' ]]; then
+                return 0
+            fi
+
+            if [[ -z "$sel" ]]; then
+                break
+            fi
+
+            if [[ "$sel" =~ ^[0-9]+$ ]]; then
+                # Números con ceros a la izquierda: base 10 explícita, no octal.
+                sel=$((10#$sel))
+                if (( sel >= 1 && sel <= ${#lista[@]} )); then
+                    entry="${lista[$((sel - 1))]}"
+                    if session_set_target "${entry%%|*}"; then
+                        echo -e "\n${GREEN}✔ Objetivo guardado: ${entry%%|*}${NC}"
+                    fi
+                    pause
+                    return 0
+                fi
+                if (( sel == 0 )); then
+                    break
+                fi
+                echo -e "${RED}✖ Opción fuera de rango${NC}"
+                continue
+            fi
+
+            echo -e "${RED}✖ Opción inválida${NC}"
+        done
     else
         echo -e "${DIM}No hay objetivos en targets.txt.${NC}"
         echo ""
     fi
 
-    printf 'Nuevo objetivo (IP o dominio): '
-    IFS= read -r nuevo || return 0
-    if session_set_target "$nuevo"; then
-        echo -e "\n${GREEN}✔ Objetivo guardado: $nuevo${NC}"
-    else
+    # Nuevo objetivo validado en bucle hasta que session_set_target funcione o !.
+    while :; do
+        printf 'Nuevo objetivo (IP o dominio): '
+        # Descarta lo tecleado antes de tiempo.
+        [[ ${UI_READY:-0} == 1 ]] && ui_flush_typeahead
+        if [[ ${UI_READY:-0} == 1 ]]; then
+            rc_read=0
+            ui_read_line nuevo || rc_read=$?
+        else
+            # Bash solo interrumpe `read` con un SIGINT atrapado en modo POSIX
+            # (documentado desde Bash 4.2); se activa solo durante la lectura y se
+            # restaura el estado previo.
+            posix_prev=0
+            [[ -o posix ]] && posix_prev=1
+            set -o posix
+            IFS= read -r nuevo
+            rc_read=$?
+            (( posix_prev )) || set +o posix
+        fi
+        if (( rc_read > 128 )); then
+            ui_reset_interrupt
+            return 0
+        fi
+        if (( rc_read != 0 )); then
+            return 0   # EOF
+        fi
+
+        if [[ "$nuevo" == '!' ]]; then
+            return 0
+        fi
+
+        if session_set_target "$nuevo"; then
+            echo -e "\n${GREEN}✔ Objetivo guardado: $nuevo${NC}"
+            pause
+            return 0
+        fi
         echo -e "\n${RED}✖ No es una IP ni un dominio válido: '$nuevo'${NC}"
         echo -e "${DIM}   Sin espacios ni símbolos. Ejemplos: 192.168.1.10, example.com${NC}"
-    fi
-    pause
+    done
 }
 
 # ─── FUNCIÓN PARA EJECUTAR SCRIPTS ─────────────────────────
@@ -249,7 +416,174 @@ PY
                 echo 'Burp: argumentos omitidos (apertura/estado/parada; sin URL publicada).'
             fi
             ;;
-        *) echo -e "${DIM}Argumentos: $*${NC}" ;;
+        *)
+            local leaf='' slots='' slot_line slot_name slot_type slot_up
+            local -a slot_names=() slot_types=() out=() args=()
+            local nslots=0 i=0 total=0 hidden=0 url_mode=0 positional=1 emit_nv=0
+            local arg='' emit='' arg_name='' arg_up='' name_match='' padded=''
+            local rest='' head='' query='' frag='' userinfo=''
+            local pair='' pname='' pair_up='' newquery=''
+            # Huecos de la hoja; si no se pueden leer, sigue sin info (nunca error).
+            if [[ -r "$script_path" ]]; then
+                leaf="$script_path"
+            elif [[ -n "${FRAMEWORK_DIR:-}" && -e "${FRAMEWORK_DIR%/}/$script_path" ]]; then
+                leaf="${FRAMEWORK_DIR%/}/$script_path"
+            fi
+            if command -v params_slots >/dev/null 2>&1; then
+                slots=$(params_slots "${leaf:-$script_path}" 2>/dev/null) || slots=''
+            fi
+            if [[ -n "$slots" ]]; then
+                while IFS= read -r slot_line; do
+                    [[ -n "$slot_line" ]] || continue
+                    [[ $slot_line == *\|*\|*\|* ]] || continue
+                    slot_name=${slot_line#*|}
+                    slot_name=${slot_name%%|*}
+                    slot_type=${slot_line##*|}
+                    slot_names+=("$slot_name")
+                    slot_types+=("${slot_type^^}")
+                done <<< "$slots"
+            fi
+            nslots=${#slot_names[@]}
+            total=$#
+            args=("$@")
+            # Mapeo por posición solo si el primer argumento no empieza por '-'.
+            [[ ${1:-} == -* ]] && positional=0
+            i=0
+            while (( i < total )); do
+                arg=${args[i]}
+                emit=$arg
+                hidden=0
+                emit_nv=0
+                url_mode=0
+                slot_name=''
+                slot_type=''
+                if (( positional && i < nslots )); then
+                    slot_name=${slot_names[i]}
+                    slot_type=${slot_types[i]}
+                fi
+                [[ $slot_type == URL ]] && url_mode=1
+                # Hueco sensible (tipo CONTRASENA o nombre sensible).
+                slot_up=${slot_name^^}
+                padded="_${slot_up}_"
+                if [[ $slot_type == CONTRASENA ]]; then
+                    hidden=1
+                else
+                    case "$padded" in
+                        *_PASS_*|*_PASSWORD_*|*_PASSWD_*|*_CONTRASENA_*|*_CONTRASEÑA_*|*_CLAVE_*|*_TOKEN_*|*_SECRET_*)
+                            hidden=1 ;;
+                    esac
+                    case "$slot_up" in
+                        *API_KEY*|*API_TOKEN*|*APIKEY*) hidden=1 ;;
+                    esac
+                fi
+                # Bandera sensible con =valor (--password=x, token=x, KEY=x…).
+                if [[ $arg == *=* ]]; then
+                    arg_name=${arg%%=*}
+                    name_match=${arg_name#-}
+                    name_match=${name_match#-}
+                    arg_up=${name_match^^}
+                    case "$arg_up" in
+                        TOKEN|PASSWORD|PASSWD|KEY|SECRET|APIKEY|API_KEY)
+                            emit="$arg_name=[oculto]"
+                            hidden=1
+                            emit_nv=1
+                            ;;
+                    esac
+                    case "${arg_name^^}" in
+                        --PASSWORD|--PASSWD|--PASS|--TOKEN|--SECRET|--API-KEY|--APIKEY)
+                            emit="$arg_name=[oculto]"
+                            hidden=1
+                            emit_nv=1
+                            ;;
+                    esac
+                fi
+                # Bandera sensible sin =valor: el valor que sigue se oculta.
+                case "${arg^^}" in
+                    --PASSWORD|--PASSWD|--PASS|--TOKEN|--SECRET|--API-KEY|--APIKEY)
+                        out+=("$arg")
+                        if (( i + 1 < total )); then
+                            out+=("[oculto]")
+                            i=$((i + 2))
+                        else
+                            i=$((i + 1))
+                        fi
+                        continue
+                        ;;
+                esac
+                if (( hidden )); then
+                    (( emit_nv )) || emit='[oculto]'
+                elif (( url_mode )) || [[ $arg == *://* ]]; then
+                    # URL: userinfo con contraseña + valores de query sensibles.
+                    rest=$arg
+                    frag=''
+                    if [[ $rest == *\#* ]]; then
+                        frag=${rest#*\#}
+                        rest=${rest%%\#*}
+                        frag="#$frag"
+                    fi
+                    head=$rest
+                    query=''
+                    local has_query=0
+                    if [[ $rest == *\?* ]]; then
+                        query=${rest#*\?}
+                        head=${rest%%\?*}
+                        has_query=1
+                    fi
+                    # userinfo: scheme://usuario:contraseña@host → contraseña oculta.
+                    if [[ $head == *://* ]]; then
+                        local scheme=${head%%://*}
+                        local after=${head#*://}
+                        local hostrest=${after%%/*}
+                        local hostpath=${after#"$hostrest"}
+                        if [[ $hostrest == *@* ]]; then
+                            userinfo=${hostrest%@*}
+                            local hostright=${hostrest##*@}
+                            if [[ $userinfo == *:* ]]; then
+                                userinfo="${userinfo%%:*}:[oculto]"
+                            fi
+                            head="$scheme://$userinfo@$hostright$hostpath"
+                        fi
+                    fi
+                    # query: nombres sensibles → valor [oculto], conservar nombre.
+                    if [[ $has_query == 1 ]]; then
+                        newquery=''
+                        local first_pair=1
+                        local q=$query
+                        while :; do
+                            if [[ $q == *\&* ]]; then
+                                pair=${q%%\&*}
+                                q=${q#*\&}
+                            else
+                                pair=$q
+                                q=''
+                            fi
+                            pname=${pair%%=*}
+                            pair_up=${pname^^}
+                            case "$pair_up" in
+                                TOKEN|PASSWORD|PASSWD|KEY|SECRET|APIKEY|API_KEY)
+                                    if [[ $pair == *=* ]]; then
+                                        pair="$pname=[oculto]"
+                                    fi ;;
+                            esac
+                            if (( first_pair )); then
+                                newquery=$pair
+                                first_pair=0
+                            else
+                                newquery+="&$pair"
+                            fi
+                            [[ -n $q ]] || break
+                        done
+                        query=$newquery
+                        emit="$head?$query$frag"
+                    else
+                        emit="$head$frag"
+                    fi
+                fi
+                out+=("$emit")
+                i=$((i + 1))
+            done
+            printf '%b%s%b\n' "${DIM:-}" "Argumentos: ${out[*]}" "${NC:-}"
+            ;;
     esac
 }
 
@@ -257,20 +591,20 @@ execute_script() {
     # Module 10 is a fixed inventory even for direct/prepared calls. Route before
     # generic cd/chmod/argument UI; noncanonical paths are rejected, not resolved.
     case "/$1/" in
-        */10_Evidence/*) evidence_execute_script "$@"; return $? ;;
+        */10_Evidence/*) evidence_execute_script "$@"; local rc=$?; return $rc ;;
     esac
     case "/${2:-}/" in
-        */10_Evidence/*) evidence_execute_script "$@"; return $? ;;
+        */10_Evidence/*) evidence_execute_script "$@"; local rc=$?; return $rc ;;
     esac
     # 08 has file identities, never session targets or example defaults. This
     # also protects the original listing, not just the new guided menu.
     case "$1" in
-        08_Forensics/*) forensics_execute_script "$@"; return $? ;;
+        08_Forensics/*) forensics_execute_script "$@"; local rc=$?; return $rc ;;
     esac
     local script_path="$1"   # ruta relativa al framework
     local module_dir="$2"
     local original_dir="$PWD"
-    local rel_path values rc rc_run
+    local rel_path values rc rc_run marca producido
     local -a argv=()
     # Solo llamadas internas del menú guiado, con datos ya validados y confirmados.
     local prepared=0 basic_scanner=0
@@ -282,6 +616,13 @@ execute_script() {
             basic_scanner=1
         fi
     fi
+    # Pausa única: se captura el pedido y no se propaga a la hoja.
+    local no_pause=${UI_NO_PAUSE:-0}
+    # Estado real de esta invocación; se limpia al entrar y antes de `cd`.
+    UI_LAST_STATUS=''
+    UI_LAST_RC=''
+    UI_LAST_SCRIPT="$script_path"   # ruta relativa al framework, aún sin `cd`
+    UI_LAST_KIND=script
 
     # Es una CLI con subcomandos, no una herramienta que funcione vacía.
     # Reutilizar K evita pedir comandos manuales o claves por argv. El subshell
@@ -289,21 +630,52 @@ execute_script() {
     case "$script_path" in
         "00_Config/scripts/api_keys.py"|"$FRAMEWORK_DIR/00_Config/scripts/api_keys.py")
             (cd "$FRAMEWORK_DIR" && keys_menu "módulo de configuración")
-            return $?
+            rc=$?
+            UI_LAST_RC=$rc
+            if [[ $rc -eq 0 ]]; then UI_LAST_STATUS=ok; else UI_LAST_STATUS=fail; fi
+            return "$rc"
             ;;
     esac
 
     cd "$module_dir" || {
         echo -e "${RED}✖ Error: No se pudo acceder a $module_dir${NC}"
+        UI_LAST_STATUS=fail
+        UI_LAST_RC=1
         return 1
-    }
+        }
 
     rel_path="${script_path#$module_dir/}"
+    module_dir="$PWD"   # canonical absolute, for the output summary
 
     echo -e "\n${GREEN}▶  Ejecutando: ${rel_path}${NC}"
     echo -e "${DIM}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
 
-    [[ -x "$rel_path" ]] || chmod +x "$rel_path" 2>/dev/null
+    # Transporte PowerShell: sin `2>/dev/null`; sin pwsh/powershell.exe no se ejecuta.
+    local ps_shell=''
+    if [[ "$rel_path" == *.ps1 ]]; then
+        if command -v pwsh >/dev/null 2>&1; then
+            ps_shell=pwsh
+        elif command -v powershell.exe >/dev/null 2>&1; then
+            ps_shell=powershell.exe
+        else
+            echo -e "${RED}✖ PowerShell no disponible (no hay pwsh ni powershell.exe): $rel_path${NC}" >&2
+            UI_LAST_STATUS=fail
+            UI_LAST_RC=127
+            cd "$original_dir" 2>/dev/null || cd "$FRAMEWORK_DIR"
+            return 127
+        fi
+    fi
+
+    # Permisos: solo si la hoja no es ejecutable; no se oculta el stderr de chmod.
+    if [[ "$rel_path" != *.ps1 && ! -x "$rel_path" ]]; then
+        if ! chmod +x "$rel_path"; then
+            echo -e "${RED}✖ No se pudo hacer ejecutable $rel_path${NC}"
+            UI_LAST_STATUS=fail
+            UI_LAST_RC=126
+            cd "$original_dir" 2>/dev/null || cd "$FRAMEWORK_DIR"
+            return 126
+        fi
+    fi
 
     if params_is_generator "$rel_path"; then
         echo -e "${YELLOW}ℹ  Es un GENERADOR: escribe otro script, no escanea nada.${NC}"
@@ -313,7 +685,9 @@ execute_script() {
         echo -e "${RED}⚠  Herramienta intrusiva (escaneo intensivo / fuerza bruta / explotación / persistencia).${NC}"
         if ! ask_confirm "¿Confirmas que el objetivo está dentro de tu alcance autorizado?"; then
             echo -e "${YELLOW}Cancelado${NC}"
-            cd "$original_dir" || exit 1
+            UI_LAST_STATUS=cancel
+            UI_LAST_RC=0
+            cd "$original_dir" 2>/dev/null || cd "$FRAMEWORK_DIR"
             return 0
         fi
     fi
@@ -327,10 +701,29 @@ execute_script() {
 
     if [[ $rc -ne 0 ]]; then
         case "$rc" in
-            1) echo -e "${YELLOW}Cancelado: no se ha ejecutado nada.${NC}" ;;
-            2) echo -e "${RED}Entrada cerrada: no se ha ejecutado nada.${NC}" ;;
+            1)
+                echo -e "${YELLOW}Cancelado: no se ha ejecutado nada.${NC}"
+                UI_LAST_STATUS=cancel
+                UI_LAST_RC=0
+                ;;
+            2)
+                echo -e "${RED}Entrada cerrada: no se ha ejecutado nada.${NC}"
+                UI_LAST_STATUS=eof
+                UI_LAST_RC=0
+                ;;
+            130)
+                echo -e "${YELLOW}⚠ Interrumpido: no se ha ejecutado nada.${NC}"
+                UI_LAST_STATUS=interrupt
+                UI_LAST_RC=130
+                ;;
+            *)
+                echo -e "${YELLOW}Cancelado: no se ha ejecutado nada.${NC}"
+                UI_LAST_STATUS=cancel
+                UI_LAST_RC=0
+                ;;
         esac
-        cd "$original_dir" || exit 1
+        cd "$original_dir" 2>/dev/null || cd "$FRAMEWORK_DIR"
+        [[ $rc -eq 130 ]] && return 130
         return 0
     fi
 
@@ -341,6 +734,12 @@ execute_script() {
     script_arguments_summary "$script_path" "${argv[@]}"
     echo ""
 
+    # Marca antes de ejecutar; resumen de salidas tras ejecutar.
+    local marca
+    marca=$(mktemp)
+    # La asignación temporal de la llamada no se propaga a la hoja.
+    unset UI_NO_PAUSE
+
     if [[ "$rel_path" == *.py ]]; then
         if command -v python3 >/dev/null 2>&1; then
             python3 "$rel_path" "${argv[@]}"
@@ -348,17 +747,41 @@ execute_script() {
             python "$rel_path" "${argv[@]}"
         fi
     elif [[ "$rel_path" == *.ps1 ]]; then
-        pwsh "$rel_path" "${argv[@]}" 2>/dev/null || powershell.exe "$rel_path" "${argv[@]}"
+        "$ps_shell" "$rel_path" "${argv[@]}"
     else
         ./"$rel_path" "${argv[@]}"
     fi
     rc_run=$?
 
-    cd "$original_dir" || exit 1
+    # Resumen de salidas: ficheros nuevos/modificados tras la marca.
+    while IFS= read -r producido; do
+        printf '▪ %s\n' "${producido#$FRAMEWORK_DIR/}"
+    done < <(find "$FRAMEWORK_DIR/scans" "$module_dir" -type f -newer "$marca" -not -path '*/lib/*' -not -path '*/tests/*' 2>/dev/null | head -20)
+    rm -f "$marca"
+
+    cd "$original_dir" 2>/dev/null || cd "$FRAMEWORK_DIR"
 
     echo -e "\n${DIM}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
-    [[ $rc_run -ne 0 ]] && echo -e "${YELLOW}Código de salida: $rc_run${NC}"
-    pause
+    UI_LAST_RC=$rc_run
+    if [[ $rc_run -eq 130 ]] && declare -F ui_interrupted >/dev/null 2>&1 && ui_interrupted; then
+        UI_LAST_STATUS=interrupt
+        echo -e "${YELLOW}⚠ Interrumpido por el usuario${NC}"
+        if declare -F ui_reset_interrupt >/dev/null 2>&1; then ui_reset_interrupt; fi
+        return 130
+    fi
+    if [[ $rc_run -eq 0 ]]; then
+        UI_LAST_STATUS=ok
+        echo -e "${GREEN}✔ completado (rc=0)${NC}"
+    else
+        UI_LAST_STATUS=fail
+        echo -e "${YELLOW}✖ falló (rc=$rc_run)${NC}"
+    fi
+
+    # Pausa única tras una ejecución real; UI_NO_PAUSE=1 la suprime.
+    [[ ${no_pause} == 1 ]] || pause
+
+    return "$rc_run"
+
 }
 
 # ─── Función para navegar en un módulo ─────────────────────
@@ -366,6 +789,11 @@ execute_script() {
 run_module_scripts() {
     local module_dir="$1"
     local module_name="$2"
+
+    # Los fixtures cerrados extraen esta función por texto, sin el helper del gestor.
+    if declare -F require_lib >/dev/null 2>&1; then
+        require_lib module_intro.bash module_intro || return 0
+    fi
 
     while true; do
         clear_screen
@@ -406,23 +834,23 @@ run_module_scripts() {
         while IFS= read -r script; do
             [[ -f "$script" ]] || continue
             scripts+=("$script"); categories+=("run_all")
-        done < <(find "$module_dir" -name "run_all_*.sh" -type f -not -path "*/lib/*" -not -path "*/tests/*" 2>/dev/null | sort)
+        done < <(find "$module_dir" -name "run_all_*.sh" -type f -not -name "*.bak" -not -path "*/lib/*" -not -path "*/tests/*" -not -path "*/scans/*" -not -path "*/results/*" -not -path "*/__pycache__/*" 2>/dev/null | sort)
 
         while IFS= read -r script; do
             [[ -f "$script" ]] || continue
             case "$script" in *run_all*|*.bak) continue ;; esac
             scripts+=("$script"); categories+=("script")
-        done < <(find "$module_dir" -name "*.sh" -type f -not -path "*/lib/*" -not -path "*/tests/*" 2>/dev/null | sort)
+        done < <(find "$module_dir" -name "*.sh" -type f -not -path "*/lib/*" -not -path "*/tests/*" -not -path "*/scans/*" -not -path "*/results/*" -not -path "*/__pycache__/*" 2>/dev/null | sort)
 
         while IFS= read -r script; do
             [[ -f "$script" ]] || continue
             scripts+=("$script"); categories+=("python")
-        done < <(find "$module_dir" -name "*.py" -type f -not -path "*/lib/*" -not -path "*/tests/*" 2>/dev/null | sort)
+        done < <(find "$module_dir" -name "*.py" -type f -not -path "*/lib/*" -not -path "*/tests/*" -not -path "*/scans/*" -not -path "*/results/*" -not -path "*/__pycache__/*" 2>/dev/null | sort)
 
         while IFS= read -r script; do
             [[ -f "$script" ]] || continue
             scripts+=("$script"); categories+=("powershell")
-        done < <(find "$module_dir" -name "*.ps1" -type f -not -path "*/lib/*" -not -path "*/tests/*" 2>/dev/null | sort)
+        done < <(find "$module_dir" -name "*.ps1" -type f -not -path "*/lib/*" -not -path "*/tests/*" -not -path "*/scans/*" -not -path "*/results/*" -not -path "*/__pycache__/*" 2>/dev/null | sort)
         fi
 
         if [[ ${#scripts[@]} -eq 0 ]]; then
@@ -460,18 +888,57 @@ run_module_scripts() {
         echo ""
         echo -e "  ${GREEN}0.${NC} ${YELLOW}Volver al menú principal${NC}"
         echo -e "  ${GREEN}R.${NC} ${YELLOW}Recargar la lista de scripts${NC}"
+
+        # Opción E: repetir la última hoja ejecutada en este módulo. No reutiliza
+        # valores (todo se vuelve a pedir, incluidos los secretos). Solo si la
+        # última hoja pertenece a este módulo, no es peligrosa y no es una
+        # identidad estable. Todo va aquí dentro: los fixtures cerrados extraen
+        # esta función por texto, sin el resto del gestor ni helpers nuevos.
+        local repetible=0
+        if [[ -n "${UI_LAST_SCRIPT:-}" ]] \
+            && [[ "${UI_LAST_SCRIPT#"$module_dir"/}" != "$UI_LAST_SCRIPT" ]] \
+            && { ! declare -F params_is_dangerous >/dev/null 2>&1 || ! params_is_dangerous "$UI_LAST_SCRIPT"; } \
+            && { ! declare -F params_is_stable_identity >/dev/null 2>&1 || ! params_is_stable_identity "$UI_LAST_SCRIPT"; }; then
+            repetible=1
+            echo -e "  ${GREEN}E.${NC} ${YELLOW}Repetir: ${UI_LAST_SCRIPT#"$module_dir"/}${NC}"
+        fi
         echo ""
+
+        # Descarta lo tecleado mientras se dibujaba la lista.
+        [[ ${UI_READY:-0} == 1 ]] && ui_flush_typeahead
         echo -ne "${BOLD}${WHITE}➜ Selecciona un script [0-${#scripts[@]}, R]: ${NC}"
 
-        if ! IFS= read -r choice; then
+        # Bash solo interrumpe `read` con un SIGINT atrapado en modo POSIX
+        # (documentado desde Bash 4.2): así Ctrl+C devuelve 128+2 en vez de
+        # seguir esperando. El modo se activa solo durante esta lectura.
+        set -o posix
+        IFS= read -r choice
+        local rc_read=$?
+        set +o posix
+        if (( rc_read > 128 )); then
+            # Ctrl+C: se cancela la selección y la lista se redibuja.
+            ui_reset_interrupt
             return
         fi
+        (( rc_read != 0 )) && return
 
         if [[ "$choice" == "0" ]]; then
             return
         elif [[ "$choice" == "R" || "$choice" == "r" ]]; then
+            if declare -F counts_invalidate >/dev/null 2>&1; then counts_invalidate; fi
             continue
-        elif [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= ${#scripts[@]} )); then
+        elif [[ "$choice" == E || "$choice" == e ]]; then
+            # Repetir la última hoja no peligrosa de este módulo sin reutilizar
+            # valores; sin hoja repetible responde como opción no válida.
+            if (( repetible )); then
+                execute_script "$UI_LAST_SCRIPT" "$module_dir"
+                # Una hoja puede haber creado/borrado scripts: refresca la caché.
+                if declare -F counts_invalidate >/dev/null 2>&1; then counts_invalidate; fi
+            else
+                echo -e "${RED}✖ Opción inválida${NC}"
+                sleep 1
+            fi
+        elif [[ "$choice" =~ ^[0-9]+$ ]] && { choice=$((10#$choice)); (( choice >= 1 && choice <= ${#scripts[@]} )); }; then
             local idx=$((choice - 1))
             if [[ "$module_dir" == 08_Forensics || "$module_dir" == 10_Evidence ]]; then
                 # Its coordinator only runs selected sources; original-list
@@ -580,6 +1047,8 @@ run_module_scripts() {
                 [[ -n "$max_val" ]] && unset BRUTE_MAX
                 [[ -n "$dicc_tipo" ]] && unset BRUTE_DICC_TIPO
             fi
+            # Una hoja puede haber creado/borrado scripts: refresca la caché.
+            if declare -F counts_invalidate >/dev/null 2>&1; then counts_invalidate; fi
         else
             echo -e "${RED}✖ Opción inválida${NC}"
             sleep 1
@@ -602,34 +1071,42 @@ module_recon() {
 }
 
 module_scanners() {
+    require_lib scanners_menu.bash scanners_menu || return 0
     scanners_menu
 }
 
 module_enumeration() {
+    require_lib enumeration_menu.bash enumeration_menu || return 0
     enumeration_menu
 }
 
 module_exploitation() {
+    require_lib exploitation_menu.bash exploitation_menu || return 0
     exploitation_menu
 }
 
 module_postexploitation() {
+    require_lib postexploitation_menu.bash postexploitation_menu || return 0
     postexploitation_menu
 }
 
 module_wireless() {
+    require_lib wireless_menu.bash wireless_menu || return 0
     wireless_menu
 }
 
 module_forensics() {
+    require_lib forensics_menu.bash forensics_menu || return 0
     forensics_menu
 }
 
 module_automation() {
+    require_lib automation_menu.bash automation_menu || return 0
     automation_menu
 }
 
 module_evidence() {
+    require_lib evidence_menu.bash evidence_menu || return 0
     evidence_menu
 }
 
@@ -663,11 +1140,24 @@ module_labs() {
 # la opción 99. Se mantiene auto_recon.sh por alcance, no por limitación.
 run_recon_phase() {
     local script="02_Recon/scripts/auto_recon.sh"
+    local rc=0
     if [[ ! -f "$script" ]]; then
         echo -e "${YELLOW}⚠  No se encontró $script; se salta la fase.${NC}"
+        UI_LAST_STATUS=skip
+        UI_LAST_RC=0
         return 1
     fi
     execute_script "$script" "02_Recon"
+    rc=$?
+    UI_LAST_RC=$rc
+    # Fija el estado según el rc de execute_script sin pisar cancel/eof/interrupt.
+    case "${UI_LAST_STATUS-}" in
+        cancel|eof|interrupt) ;;
+        *)
+            if [[ $rc -eq 0 ]]; then UI_LAST_STATUS=ok; else UI_LAST_STATUS=fail; fi
+            ;;
+    esac
+    return "$rc"
 }
 
 full_workflow() {
@@ -681,7 +1171,7 @@ full_workflow() {
         echo -e "${RED}✖ No hay objetivo definido.${NC}"
         echo -e "${YELLOW}Primero elige el objetivo con la opción T.${NC}"
         pause
-        return
+        return 1
     fi
 
     echo -e "  Objetivo: ${GREEN}${target}${NC}"
@@ -713,45 +1203,89 @@ full_workflow() {
     if ! ask_confirm "¿Ejecutar el flujo completo contra $target?"; then
         echo -e "${YELLOW}Operación cancelada${NC}"
         sleep 1
-        return
+        return 1
     fi
 
+    local -a phases=("00_Config" "01_OSINT" "02_Recon" "03_Scanners" "04_Enumeration" \
+                     "05_Exploitation" "06_PostExploitation" "10_Evidence" "11_Reports")
+    local total=${#phases[@]}
     local phase run_script
-    for phase in "00_Config" "01_OSINT" "02_Recon" "03_Scanners" "04_Enumeration" \
-                 "05_Exploitation" "06_PostExploitation" "10_Evidence" "11_Reports"; do
+    local ok=0 fail=0 omitidas=0 interrumpido_en=''
+    local no_ejecutadas=0
+    for phase in "${phases[@]}"; do
+        # Reset por fase: una fase saltada no hereda el estado de la anterior.
+        UI_LAST_STATUS=skip
         if [[ ! -d "$phase" ]]; then
             echo -e "${RED}✖ Fase $phase no encontrada${NC}"
-            continue
+        else
+            echo -e "\n${CYAN}▶  Fase: $phase${NC}"
+            if [[ "$phase" == "02_Recon" ]]; then
+                run_recon_phase
+            else
+                run_script=$(find "$phase" -maxdepth 1 -name "run_all_*.sh" -type f 2>/dev/null | head -1)
+                if [[ -n "$run_script" ]]; then
+                    execute_script "$run_script" "$phase"
+                else
+                    echo -e "${YELLOW}⚠  No hay run_all_*.sh en $phase; se salta.${NC}"
+                    sleep 1
+                    UI_LAST_STATUS=skip
+                fi
+            fi
         fi
 
-        echo -e "\n${CYAN}▶  Fase: $phase${NC}"
-
-        if [[ "$phase" == "02_Recon" ]]; then
-            run_recon_phase
-            continue
-        fi
-
-        run_script=$(find "$phase" -maxdepth 1 -name "run_all_*.sh" -type f 2>/dev/null | head -1)
-        if [[ -z "$run_script" ]]; then
-            echo -e "${YELLOW}⚠  No hay run_all_*.sh en $phase; se salta.${NC}"
-            sleep 1
-            continue
-        fi
-        execute_script "$run_script" "$phase"
+        case "${UI_LAST_STATUS-}" in
+            ok)
+                ok=$((ok+1))
+                ;;
+            fail)
+                fail=$((fail+1))
+                if [[ ${UI_READY:-0} == 1 ]]; then
+                    ui_confirm "¿Continuar con la siguiente fase?" --defecto-no || break
+                else
+                    ask_confirm "¿Continuar con la siguiente fase?" || break
+                fi
+                ;;
+            cancel|eof)
+                omitidas=$((omitidas+1))
+                break
+                ;;
+            interrupt)
+                interrumpido_en=$phase
+                break
+                ;;
+            ''|skip)
+                omitidas=$((omitidas+1))
+                ;;
+        esac
     done
 
-    echo -e "\n${GREEN}✔ Flujo de auditoría completado${NC}"
+    # No ejecutadas se calcula contra la lista completa de las nueve fases.
+    no_ejecutadas=$(( total - ok - fail ))
+    printf '\nResumen del flujo: %d OK, %d fallida, %d omitidas, %d no ejecutadas\n' \
+        "$ok" "$fail" "$omitidas" "$no_ejecutadas"
+    if [[ -n "$interrumpido_en" ]]; then
+        printf '%s Flujo de auditoría interrumpido en %s\n' "⚠" "$interrumpido_en"
+    fi
+    if [[ $ok -eq $total && $fail -eq 0 && -z "$interrumpido_en" ]]; then
+        printf '%s Flujo de auditoría completado\n' "✔"
+        pause
+        return 0
+    fi
+    printf '%s Flujo de auditoría NO completado\n' "✖"
     pause
+    return 1
 }
 
 # ─── Informe rápido (acción R) ──────────────────────────────
 
 quick_report() {
-    local eleccion tipo cliente auditor target per_file
+    local eleccion tipo cliente auditor target per_file rc_read
     local save_cliente=0 save_auditor=0
-    local result rc html_file='' f
+    local result rc html_file='' f err_file=''
     local -a report_files=()
     local -a engine_args=()
+
+    require_lib report_profile.bash report_profile_get || return 0
 
     clear_screen
     echo -e "${CYAN}${BOLD}━━━ INFORME RÁPIDO ━━━${NC}"
@@ -762,7 +1296,17 @@ quick_report() {
     echo -e "  ${GREEN}0${NC}) Volver al menú principal"
     echo ""
     echo -ne "${BOLD}➜ Elige tipo de informe [0-3]: ${NC}"
-    if ! IFS= read -r eleccion; then
+    rc_read=0
+    if [[ ${UI_READY:-0} == 1 ]]; then
+        ui_read_line eleccion || rc_read=$?
+    else
+        IFS= read -r eleccion || rc_read=$?
+    fi
+    if (( rc_read == 130 )); then
+        ui_reset_interrupt
+        return 0
+    fi
+    if (( rc_read != 0 )); then
         return 0
     fi
 
@@ -786,7 +1330,19 @@ quick_report() {
     if [[ -z "$cliente" ]]; then
         echo ""
         echo -ne "${BOLD}➜ Nombre del cliente (Enter = vacío): ${NC}"
-        IFS= read -r cliente || return 0
+        rc_read=0
+        if [[ ${UI_READY:-0} == 1 ]]; then
+            ui_read_line cliente || rc_read=$?
+        else
+            IFS= read -r cliente || rc_read=$?
+        fi
+        if (( rc_read == 130 )); then
+            ui_reset_interrupt
+            return 0
+        fi
+        if (( rc_read != 0 )); then
+            return 0
+        fi
         if [[ -n "$cliente" ]]; then
             save_cliente=1
         fi
@@ -795,7 +1351,19 @@ quick_report() {
     if [[ -z "$auditor" ]]; then
         echo ""
         echo -ne "${BOLD}➜ Nombre del auditor (Enter = $(whoami)): ${NC}"
-        IFS= read -r auditor || return 0
+        rc_read=0
+        if [[ ${UI_READY:-0} == 1 ]]; then
+            ui_read_line auditor || rc_read=$?
+        else
+            IFS= read -r auditor || rc_read=$?
+        fi
+        if (( rc_read == 130 )); then
+            ui_reset_interrupt
+            return 0
+        fi
+        if (( rc_read != 0 )); then
+            return 0
+        fi
         if [[ -z "$auditor" ]]; then
             auditor="$(whoami)"
         fi
@@ -824,7 +1392,14 @@ quick_report() {
     echo -e "${YELLOW}Generando informe $tipo...${NC}"
     echo ""
 
-    result="$(bash 11_Reports/report_generator.sh "$tipo" "${engine_args[@]}" --json)"
+    # El stderr del motor va a un temporal para poder mostrarlo si falla;
+    # el JSON de stdout (el recibo) no se toca. El temporal se borra al salir.
+    err_file="$(mktemp "${TMPDIR:-/tmp}/quick-report-engine.XXXXXX" 2>/dev/null)" || err_file=""
+    if [[ -n "$err_file" ]]; then
+        result="$(bash 11_Reports/report_generator.sh "$tipo" "${engine_args[@]}" --json 2>"$err_file")"
+    else
+        result="$(bash 11_Reports/report_generator.sh "$tipo" "${engine_args[@]}" --json)"
+    fi
     rc=$?
 
     echo ""
@@ -832,35 +1407,63 @@ quick_report() {
 
     # El recibo del motor es la única autoridad: no adivinar rutas ni listar
     # archivos históricos, tampoco tras un fallo o una salida personalizada.
+    # rc=3 («recogido pero no evaluado») también trae recibo válido: se lista.
+    # Cualquier otro rc distinto de 0/3 es un fallo del motor: se dice y se
+    # muestra su stderr; sin recibo parseable no hay cabecera ni listado.
     if [[ $rc -eq 0 || $rc -eq 3 ]]; then
         mapfile -d '' -t report_files < <(printf '%s' "$result" | python3 -c '
 import json, sys
 for path in json.load(sys.stdin)["archivos"]:
     sys.stdout.write(path + "\0")
 ')
-        echo -e "${GREEN}▪ Informes escritos en esta ejecución${NC}:"
-        for f in "${report_files[@]}"; do
-            printf '  %s\n' "$f"
-            if [[ -z "$html_file" && "$f" == *.html ]]; then
-                html_file="$f"
-            fi
-        done
+        if (( ${#report_files[@]} > 0 )); then
+            echo -e "${GREEN}▪ Informes escritos en esta ejecución${NC}:"
+            for f in "${report_files[@]}"; do
+                printf '  %s\n' "$f"
+                if [[ -z "$html_file" && "$f" == *.html ]]; then
+                    html_file="$f"
+                fi
+            done
+        fi
+    else
+        echo -e "${RED}✖ El motor de informes falló (rc=$rc)${NC}"
+        if [[ -n "$err_file" && -s "$err_file" ]]; then
+            cat "$err_file"
+        fi
     fi
-    if [[ -n "$html_file" ]]; then
+    # Abrir solo si hay opener: con HTML y xdg-open en PATH se pregunta; sin
+    # opener no se pregunta y la ruta ya quedó impresa en el listado.
+    # DISPLAY/WAYLAND_DISPLAY no deciden aquí: el entorno puede no declararlos
+    # aunque haya un opener usable, y si el opener falla se avisa con la ruta.
+    if [[ -n "$html_file" ]] && command -v xdg-open >/dev/null 2>&1; then
         echo ""
         echo -ne "${BOLD}¿Abrir informe HTML? (s/N): ${NC}"
         local abrir=""
-        IFS= read -r abrir || abrir=""
+        rc_read=0
+        if [[ ${UI_READY:-0} == 1 ]]; then
+            ui_read_line abrir || rc_read=$?
+        else
+            IFS= read -r abrir || rc_read=$?
+        fi
+        if (( rc_read != 0 )); then
+            abrir=""
+        fi
         case "$abrir" in
             s|S|si|Si|SI|sí|Sí)
-                xdg-open "$html_file" 2>/dev/null || true
+                if ! xdg-open "$html_file" 2>/dev/null; then
+                    echo -e "${YELLOW}⚠ No se pudo abrir el navegador; el informe está en: $html_file${NC}"
+                fi
                 ;;
         esac
     fi
 
-    if [[ $rc -ne 0 ]]; then
+    if [[ $rc -eq 3 ]]; then
         echo ""
         echo -e "${YELLOW}⚠  Código de salida del motor: $rc${NC}"
+    fi
+
+    if [[ -n "$err_file" ]]; then
+        rm -f "$err_file"
     fi
 
     pause
@@ -977,11 +1580,19 @@ main_menu() {
 # ─── Claves de API ───────────────────────────────────────────
 
 keys_helper() {
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo 'python3 no disponible: registro de claves no consultable' >&2
+        return 127
+    fi
     python3 00_Config/scripts/api_keys.py "$@"
 }
 
 # Resumen de una línea para el menú principal (nunca muestra valores)
 keys_resumen_line() {
+    if ! command -v python3 >/dev/null 2>&1; then
+        printf 'registro no disponible\n'
+        return 0
+    fi
     keys_helper estado --json 2>/dev/null | python3 -c '
 import json, sys
 try:
@@ -998,7 +1609,7 @@ print(f"{len(datos)} herramientas · {con_claves} con claves · {sin_claves} sin
 # Lista numerada; el nombre elegido queda en KEYS_ELECCION (vacío si no hay)
 keys_elegir_herramienta() {
     local -a herramientas=(theharvester shodan h8mail amass recon-ng spiderfoot)
-    local i numero
+    local i numero rc_read
     KEYS_ELECCION=""
     for i in "${!herramientas[@]}"; do
         numero=$((i + 1))
@@ -1006,7 +1617,13 @@ keys_elegir_herramienta() {
     done
     echo ""
     echo -ne "${BOLD}➜ Herramienta [1-${#herramientas[@]}, 0 = volver]: ${NC}"
-    if ! IFS= read -r numero; then
+    rc_read=0
+    if [[ ${UI_READY:-0} == 1 ]]; then
+        ui_read_line numero || rc_read=$?
+    else
+        IFS= read -r numero || rc_read=$?
+    fi
+    if (( rc_read != 0 )); then
         return 0
     fi
     case "$numero" in
@@ -1019,7 +1636,7 @@ keys_elegir_herramienta() {
 }
 
 keys_menu() {
-    local eleccion herramienta
+    local eleccion herramienta rc_read
     local volver_a="${1:-menú principal}"
 
     clear_screen
@@ -1037,7 +1654,17 @@ keys_menu() {
     echo -e "  ${DIM}Enter deja la clave como está; '-' la borra.${NC}"
     echo ""
     echo -ne "${BOLD}➜ Elige una opción [0-5]: ${NC}"
-    if ! IFS= read -r eleccion; then
+    rc_read=0
+    if [[ ${UI_READY:-0} == 1 ]]; then
+        ui_read_line eleccion || rc_read=$?
+    else
+        IFS= read -r eleccion || rc_read=$?
+    fi
+    if (( rc_read == 130 )); then
+        ui_reset_interrupt
+        return 0
+    fi
+    if (( rc_read != 0 )); then
         return 0
     fi
 
@@ -1084,8 +1711,9 @@ keys_menu() {
 
 dependencies_menu() {
     local -a faltan
-    local eleccion seleccion i idx
+    local eleccion seleccion i idx rc_read
     local -a elegidos
+    local fallo=0
 
     clear_screen
     echo -e "${CYAN}${BOLD}━━━ DEPENDENCIAS ━━━${NC}"
@@ -1107,7 +1735,17 @@ dependencies_menu() {
     echo -e "  ${GREEN}0${NC}) Volver al menú principal"
     echo ""
     echo -ne "${BOLD}➜ Elige una opción [0-2]: ${NC}"
-    if ! IFS= read -r eleccion; then
+    rc_read=0
+    if [[ ${UI_READY:-0} == 1 ]]; then
+        ui_read_line eleccion || rc_read=$?
+    else
+        IFS= read -r eleccion || rc_read=$?
+    fi
+    if (( rc_read == 130 )); then
+        ui_reset_interrupt
+        return 0
+    fi
+    if (( rc_read != 0 )); then
         return 0
     fi
     case "$eleccion" in
@@ -1117,7 +1755,13 @@ dependencies_menu() {
                 echo -e "${DIM}Nada que instalar.${NC}"; pause; return 0
             fi
             echo -ne "${BOLD}➜ Números a instalar (espacio entre varios, 'todas', 0 o ! cancela): ${NC}"
-            if ! IFS= read -r seleccion || [[ "$seleccion" == '0' || "$seleccion" == '!' || -z "$seleccion" ]]; then
+            rc_read=0
+            if [[ ${UI_READY:-0} == 1 ]]; then
+                ui_read_line seleccion || rc_read=$?
+            else
+                IFS= read -r seleccion || rc_read=$?
+            fi
+            if (( rc_read != 0 )) || [[ "$seleccion" == '0' || "$seleccion" == '!' || -z "$seleccion" ]]; then
                 pause; return 0
             fi
             local resuelto rc_resuelto
@@ -1144,7 +1788,13 @@ dependencies_menu() {
                 printf '  %d) %s (%s)\n' "$((i + 1))" "${extra[$i]}" "${DEPENDENCIES_NO_APT[${extra[$i]}]}"
             done
             echo -ne "${BOLD}➜ Números a instalar (espacio entre varios, 'todas', 0 o ! cancela): ${NC}"
-            if ! IFS= read -r seleccion || [[ "$seleccion" == '0' || "$seleccion" == '!' || -z "$seleccion" ]]; then
+            rc_read=0
+            if [[ ${UI_READY:-0} == 1 ]]; then
+                ui_read_line seleccion || rc_read=$?
+            else
+                IFS= read -r seleccion || rc_read=$?
+            fi
+            if (( rc_read != 0 )) || [[ "$seleccion" == '0' || "$seleccion" == '!' || -z "$seleccion" ]]; then
                 pause; return 0
             fi
             local resuelto_extra rc_resuelto_extra
@@ -1157,23 +1807,52 @@ dependencies_menu() {
             local herramienta funcion
             for herramienta in "${elegidas_extra[@]}"; do
                 funcion="dependencies_install_${herramienta//-/_}"
-                "$funcion"
+                if ! declare -F "$funcion" >/dev/null 2>&1; then
+                    echo -e "${RED}✖ Esta instalación no está disponible en esta versión${NC}"
+                    fallo=1
+                    continue
+                fi
+                "$funcion" || fallo=1
             done
             echo ""; dependencies_status
             ;;
         *) echo -e "${RED}✖ Opción inválida${NC}" ;;
     esac
     pause
+    if (( fallo )); then
+        return 1
+    fi
+    return 0
 }
 
 # ─── Bucle Principal ─────────────────────────────────────────
 
 main() {
-    local choice
+    local choice rc_read
+    [[ ${UI_READY:-0} == 1 ]] && ui_install_int_trap
     while true; do
+        ui_reset_interrupt
         main_menu
 
-        if ! IFS= read -r choice; then
+        # Descarta lo tecleado mientras se dibujaba el menú.
+        [[ ${UI_READY:-0} == 1 ]] && ui_flush_typeahead
+        if [[ ${UI_READY:-0} == 1 ]]; then
+            rc_read=0
+            ui_read_line choice || rc_read=$?
+        else
+            # Modo POSIX solo durante la lectura: es lo que hace que un SIGINT
+            # atrapado corte `read` con 128+2 (ver run_module_scripts).
+            set -o posix
+            IFS= read -r choice
+            rc_read=$?
+            set +o posix
+        fi
+        if (( rc_read > 128 )); then
+            # Ctrl+C: se cancela la selección y el menú se redibuja.
+            ui_reset_interrupt
+            continue
+        fi
+        if (( rc_read != 0 )); then
             echo ""
             echo -e "${GREEN}Entrada cerrada. ¡Hasta luego!${NC}"
             exit 0
@@ -1203,8 +1882,23 @@ main() {
             R|r) quick_report ;;
             T|t) change_target ;;
             K|k) keys_menu ;;
-            D|d) dependencies_menu ;;
-            I|i) ai_menu ;;
+            D|d)
+                if require_lib dependencies.bash dependencies_status \
+                    && require_lib dependencies_models.bash dependencies_offer_model_catalog; then
+                    dependencies_menu
+                else
+                    pause
+                    continue
+                fi
+                ;;
+            I|i)
+                if require_lib ai_menu.bash ai_menu; then
+                    ai_menu
+                else
+                    pause
+                    continue
+                fi
+                ;;
             \?|\?\?|help|HELP|H|h) show_help ;;
             Q|q|salir|exit)
                 echo -e "\n${GREEN}¡Hasta luego!${NC}"

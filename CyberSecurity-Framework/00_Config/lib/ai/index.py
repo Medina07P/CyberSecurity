@@ -108,6 +108,8 @@ def fingerprint(framework_root: Path, exclude=None) -> str:
                 continue
             if _sources.is_data_path(fw, p, exclude):
                 continue
+            if _sources.is_fichas_path(fw, p):
+                continue
             entries.append((str(p), st.st_mtime_ns, st.st_size))
     for e in sorted(entries):
         h.update(repr(e).encode("utf-8", "replace"))

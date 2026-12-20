@@ -5,12 +5,14 @@ from pathlib import Path
 import yaml
 
 DEFAULTS = {
-    "modelo": "qwen2.5:3b",
+    "modelo": "qwen2.5-coder:0.5b",
+    "modelo_embeddings": "paraphrase-multilingual",
+    "usar_embeddings": True,
     "endpoint": "http://127.0.0.1:11434",
     "permitir_endpoint_remoto": False,
     "contexto_max_tokens": 2048,
     "turnos_literales": 4,
-    "top_k": 4,
+    "top_k": 3,
     "incluir_credenciales": False,
 }
 

@@ -2,6 +2,12 @@
 _FORENSICS_MENU_SOURCE=${BASH_SOURCE[0]:-$0}
 _FORENSICS_MENU_LIB=$(CDPATH= cd -- "${_FORENSICS_MENU_SOURCE%/*}" && pwd)
 
+# La capa de entrada (ui_ask/ui_read_line/…) vive en prompt.bash; en el gestor
+# siempre está cargada. Si esta biblioteca se carga sola, cargarla sin ruido.
+if ! declare -F ui_ask >/dev/null 2>&1 && [[ -f "$_FORENSICS_MENU_LIB/prompt.bash" ]]; then
+    source "$_FORENSICS_MENU_LIB/prompt.bash"
+fi
+
 # Fixed source inventory: evidence/recovered files are never runnable tools.
 forensics_original_entries() {
     printf '%s\n' run_all_forensics.sh disk/disk_forensics.sh disk/file_carving.sh \
@@ -23,9 +29,21 @@ forensics_all_entries() {
 
 # One line is ONE value, including spaces. No sensitive example defaults.
 forensics_read() {
-    local value
+    local value rc=0
     printf '%s (0/! cancelar): ' "$1" >&2
-    IFS= read -r value || return 1
+    # Delega en ui_read_line solo si la capa de entrada está cargada;
+    # si no, conserva la lectura previa (IFS= read -r value).
+    if declare -F ui_read_line >/dev/null 2>&1; then
+        ui_read_line value || rc=$?
+    else
+        IFS= read -r value || rc=$?
+    fi
+    # Un Ctrl+C (130) se trata como cancelación de este prompt.
+    if [[ $rc == 130 ]]; then
+        if declare -F ui_reset_interrupt >/dev/null 2>&1; then ui_reset_interrupt; fi
+        return 1
+    fi
+    [[ $rc == 0 ]] || return 1
     [[ $value != 0 && $value != '!' ]] || return 1
     [[ -n $value || ${2:-required} = optional ]] || return 1
     [[ $value != *[$'\001'-$'\037'$'\177']* ]] || return 1
@@ -122,33 +140,51 @@ forensics_execute_script() {
     local path=$1 mode=${3:-} status
     local -a FORENSICS_ARGS=()
     local entry allowed=0
+    UI_LAST_SCRIPT=$1
     while IFS= read -r entry; do
         [[ $path != "08_Forensics/$entry" ]] || allowed=1
     done < <(forensics_all_entries)
-    (( allowed )) || return 2
+    (( allowed )) || { UI_LAST_RC=2; UI_LAST_STATUS=fail; return 2; }
     if [[ $mode = --prepared ]]; then FORENSICS_ARGS=("${@:4}")
-    else forensics_prepare "$path" || return 0; fi
+    else forensics_prepare "$path" || { UI_LAST_RC=0; UI_LAST_STATUS=cancel; return 0; }; fi
     # Keep dangerous.txt protections even for original-list and prepared calls.
     # A pure availability check is the only exemption; leaf confirmations remain.
     if ! { [[ $path = 08_Forensics/requirements.sh && ${#FORENSICS_ARGS[@]} = 1 && ${FORENSICS_ARGS[0]} = --check ]]; }; then
         if params_is_dangerous "$path"; then
-            ask_confirm '¿Confirmas el uso local sensible y autorizado de esta acción forense?' >&2 || return 0
+            ask_confirm '¿Confirmas el uso local sensible y autorizado de esta acción forense?' >&2 || { UI_LAST_RC=0; UI_LAST_STATUS=cancel; return 0; }
         fi
     fi
     printf 'Acción forense: %s (argumentos privados).\n' "${path##*/}" >&2
     bash "$FRAMEWORK_DIR/$path" "${FORENSICS_ARGS[@]}"
     status=$?
+    if (( status == 130 )) && declare -F ui_interrupted >/dev/null 2>&1 && ui_interrupted; then
+        UI_LAST_RC=130
+        UI_LAST_STATUS=interrupt
+        printf 'Interrumpido por el usuario\n' >&2
+        if declare -F ui_reset_interrupt >/dev/null 2>&1; then ui_reset_interrupt; fi
+        return 130
+    fi
     (( status == 0 )) || printf 'Acción no completada; rc=%d. Consulte metadata y diagnósticos privados.\n' "$status" >&2
+    UI_LAST_RC=$status
+    if (( status == 0 )); then UI_LAST_STATUS=ok; else UI_LAST_STATUS=fail; fi
     return "$status"
 }
 
 forensics_menu() {
-    local choice action path value
+    local choice action path value rc p
     while :; do
         printf '\nFORENSE 08 — identidad por evidencia, no IP de sesión\n' >&2
         if declare -F module_intro >/dev/null; then module_intro '08_Forensics' >&2; fi
-        printf '1) Dependencias (solo disponibilidad)\n2) Strings offline\n3) Log offline\n4) PCAP offline\n5) Volatility Windows offline\n6) Disco/recuperación\n7) Timeline offline\n8) Adquisición/local explícitos\n9) Flujo offline por fuentes elegidas\n10) Visor (metadata, sin cuerpos)\n11) Originales + visor\n12) IoT/soporte portátil (USB/SD)\n0) Volver\nSelección: ' >&2
-        IFS= read -r choice || return 0
+        p=$'1) Dependencias (solo disponibilidad)\n2) Strings offline\n3) Log offline\n4) PCAP offline\n5) Volatility Windows offline\n6) Disco/recuperación\n7) Timeline offline\n8) Adquisición/local explícitos\n9) Flujo offline por fuentes elegidas\n10) Visor (metadata, sin cuerpos)\n11) Originales + visor\n12) IoT/soporte portátil (USB/SD)\n0) Volver\nSelección: '
+        # La capa de entrada si está cargada; lectura previa si no.
+        if declare -F ui_ask >/dev/null 2>&1; then
+            ui_ask choice "$p"; rc=$?
+            (( rc == 130 )) && { ui_reset_interrupt; return 0; }
+            (( rc == 0 )) || return 0
+        else
+            printf '%s' "$p" >&2
+            IFS= read -r choice || return 0
+        fi
         case $choice in
             0|'!') return 0 ;;
             1) execute_script '08_Forensics/requirements.sh' '08_Forensics' --prepared --check || : ;;

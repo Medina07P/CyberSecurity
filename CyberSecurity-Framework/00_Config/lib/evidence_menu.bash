@@ -1,12 +1,32 @@
 # Module 10: inert UI; file identities and explicit selections, never session IP.
+EVIDENCE_MENU_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+
+# La capa de entrada (ui_ask/ui_read_line/…) vive en prompt.bash; en el gestor
+# siempre está cargada. Si esta biblioteca se carga sola, cargarla sin ruido.
+# La fixture cerrada copia solo esta biblioteca: sin prompt.bash se conserva
+# la lectura anterior (IFS= read -r value).
+if ! declare -F ui_ask >/dev/null 2>&1 && [[ -f "$EVIDENCE_MENU_DIR/prompt.bash" ]]; then
+    source "$EVIDENCE_MENU_DIR/prompt.bash"
+fi
+
 evidence_original_entries() {
     printf '%s\n' run_all_evidence.sh auto_capture.sh evidence_manager.sh
 }
 
 evidence_read() {
-    local value
+    local value rc=0
     printf '%s (0/! cancelar): ' "$1" >&2
-    IFS= read -r value || return 1
+    if declare -F ui_read_line >/dev/null 2>&1; then
+        ui_read_line value || rc=$?
+    else
+        IFS= read -r value || rc=$?
+    fi
+    # Un Ctrl+C (130) se trata como cancelación de este prompt.
+    if [[ $rc == 130 ]]; then
+        if declare -F ui_reset_interrupt >/dev/null 2>&1; then ui_reset_interrupt; fi
+        return 1
+    fi
+    [[ $rc == 0 ]] || return 1
     [[ $value != 0 && $value != '!' ]] || return 1
     [[ -n $value || ${2:-required} = optional ]] || return 1
     [[ $value != *[$'\001'-$'\037'$'\177']* ]] || return 1
@@ -110,9 +130,10 @@ evidence_safe_leaf() {
 evidence_execute_script() {
     local path=$1 arg status network=0 package=0 scan_profile=none traffic=0 web=0
     local -a EVIDENCE_ARGS=() clean=()
-    evidence_safe_leaf "$path" || return 2
+    UI_LAST_SCRIPT=$1
+    evidence_safe_leaf "$path" || { UI_LAST_RC=2; UI_LAST_STATUS=fail; return 2; }
     if [[ ${3:-} = --prepared ]]; then EVIDENCE_ARGS=("${@:4}")
-    else evidence_prepare "$path" || return 0; fi
+    else evidence_prepare "$path" || { UI_LAST_RC=0; UI_LAST_STATUS=cancel; return 0; }; fi
     # Even prepared calls must confirm. Strip pre-existing authorization and only
     # add it after confirmation; CLI remains responsible for validating syntax.
     if [[ $path != 10_Evidence/evidence_manager.sh ]]; then
@@ -136,7 +157,7 @@ evidence_execute_script() {
             # Do not echo user strings (URLs may contain credentials).
             case $scan_profile in basic|full|none) ;; *) scan_profile=invalid ;; esac
             printf 'Red seleccionada: web=%d tráfico=%d; perfil escaneo=%s. Tráfico: 1–300 s, 1–10000 paquetes; full incluye NSE.\n' "$web" "$traffic" "$scan_profile" >&2
-            ask_confirm '¿Autorizas las acciones de red seleccionadas y sus límites?' >&2 || return 0
+            ask_confirm '¿Autorizas las acciones de red seleccionadas y sus límites?' >&2 || { UI_LAST_RC=0; UI_LAST_STATUS=cancel; return 0; }
             EVIDENCE_ARGS+=(--authorize-network)
         fi
     else
@@ -144,25 +165,42 @@ evidence_execute_script() {
             case $arg in --package|--package=*) package=1 ;; esac
         done
         if (( package )); then
-            ask_confirm '¿Confirmas exportar evidencia que puede incluir credenciales, confidencial y SIN CIFRAR?' >&2 || return 0
+            ask_confirm '¿Confirmas exportar evidencia que puede incluir credenciales, confidencial y SIN CIFRAR?' >&2 || { UI_LAST_RC=0; UI_LAST_STATUS=cancel; return 0; }
         fi
     fi
-    evidence_safe_leaf "$path" || return 2
+    evidence_safe_leaf "$path" || { UI_LAST_RC=2; UI_LAST_STATUS=fail; return 2; }
     printf 'Acción de evidencia: %s (argumentos privados).\n' "${path##*/}" >&2
     bash "$FRAMEWORK_DIR/$path" "${EVIDENCE_ARGS[@]}"
     status=$?
+    if (( status == 130 )) && declare -F ui_interrupted >/dev/null 2>&1 && ui_interrupted; then
+        UI_LAST_RC=130
+        UI_LAST_STATUS=interrupt
+        printf 'Interrumpido por el usuario\n' >&2
+        if declare -F ui_reset_interrupt >/dev/null 2>&1; then ui_reset_interrupt; fi
+        return 130
+    fi
     (( status == 0 )) || printf 'Acción no completada; rc=%d. Consulte diagnósticos privados.\n' "$status" >&2
+    UI_LAST_RC=$status
+    if (( status == 0 )); then UI_LAST_STATUS=ok; else UI_LAST_STATUS=fail; fi
     return "$status"
 }
 
 evidence_menu() {
-    local choice tool value
+    local choice tool value rc p
     local -a EVIDENCE_ARGS=()
     while :; do
         printf '\n━━━ EVIDENCIA 10 — identidad explícita, no objetivo de sesión ━━━\n' >&2
         if declare -F module_intro >/dev/null; then module_intro 10_Evidence >&2; fi
-        printf '1) Disponibilidad local\n2) Importar\n3) Listar\n4) Verificar\n5) Empaquetar\n6) Captura seleccionada\n7) Flujo offline\n8) Guía local\n9) Tres entradas originales\n0) Volver\nSelección: ' >&2
-        IFS= read -r choice || return 0
+        p=$'1) Disponibilidad local\n2) Importar\n3) Listar\n4) Verificar\n5) Empaquetar\n6) Captura seleccionada\n7) Flujo offline\n8) Guía local\n9) Tres entradas originales\n0) Volver\nSelección: '
+        # La capa de entrada si está cargada; lectura previa si no (fixture aislada).
+        if declare -F ui_ask >/dev/null 2>&1; then
+            ui_ask choice "$p"; rc=$?
+            (( rc == 130 )) && { ui_reset_interrupt; return 0; }
+            (( rc == 0 )) || return 0
+        else
+            printf '%s' "$p" >&2
+            IFS= read -r choice || return 0
+        fi
         case $choice in
             0|'!') return 0 ;;
             1)

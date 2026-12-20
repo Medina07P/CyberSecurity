@@ -3,6 +3,12 @@
 ENUM_MENU_LIB="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 source "$ENUM_MENU_LIB/scanner_runtime.bash"
 
+# La capa de entrada (ui_ask/ui_read_line/…) vive en prompt.bash; en el gestor
+# siempre está cargada. Si esta biblioteca se carga sola, cargarla sin ruido.
+if ! declare -F ui_ask >/dev/null 2>&1 && [[ -f "$ENUM_MENU_LIB/prompt.bash" ]]; then
+    source "$ENUM_MENU_LIB/prompt.bash"
+fi
+
 enumeration_check_tools() {
     local tool
     echo 'COMPROBACIÓN LOCAL — sin tráfico ni ejecución de herramientas'
@@ -13,11 +19,13 @@ enumeration_check_tools() {
 }
 
 _enumeration_read() {
-    local kind="$1" default="${2:-}" value
-    printf '%s' "$3" >&2
-    [[ -z "$default" ]] || printf ' [%s]' "$default" >&2
-    printf ' (0 o ! cancela): ' >&2
-    IFS= read -r value || return 2
+    local kind="$1" default="${2:-}" value rc p
+    p="$3"
+    [[ -z "$default" ]] || p+=" [$default]"
+    p+=' (0 o ! cancela): '
+    ui_ask value "$p"; rc=$?
+    (( rc == 130 )) && { ui_reset_interrupt; return 1; }
+    (( rc == 0 )) || return 2
     [[ "$value" != 0 && "$value" != '!' ]] || return 1
     value="${value:-$default}"
     [[ -n "$value" ]] || return 1
@@ -30,7 +38,7 @@ _enumeration_read() {
 }
 
 enumeration_menu() {
-    local choice target port sub script description default
+    local choice target port sub script description default rc
     while :; do
         clear_screen
         target=$(session_target)
@@ -49,7 +57,9 @@ enumeration_menu() {
         echo ' 11. Lista completa: las 16 entradas, auxiliares y modos explícitos'
         echo '  0. Volver al menú principal'
         printf 'Selecciona [0–11]: '
-        IFS= read -r choice || return 0
+        ui_read_line choice; rc=$?
+        (( rc == 130 )) && { ui_reset_interrupt; return 0; }
+        (( rc == 0 )) || return 0
         case "$choice" in
             0) return 0 ;;
             1) enumeration_check_tools; pause; continue ;;
@@ -64,7 +74,9 @@ enumeration_menu() {
                 echo '2. PostgreSQL: banner, postgres/postgres, versión y listado de bases'
                 echo '3. Redis: INFO y KEYS * (puede bloquear bases grandes)'
                 echo '0. Cancelar'
-                IFS= read -r sub || return 0
+                ui_read_line sub; rc=$?
+                (( rc == 130 )) && { ui_reset_interrupt; continue; }
+                (( rc == 0 )) || return 0
                 case "$sub" in
                     1) script=database/enum_mysql.sh; default=3306; description='MySQL: consulta de versión con root SIN contraseña.' ;;
                     2) script=database/enum_postgres.sh; default=5432; description='PostgreSQL: postgres/postgres y listado de bases si accede.' ;;
@@ -78,7 +90,9 @@ enumeration_menu() {
                     echo '1. Web completa: cabeceras, tecnologías, robots, sitemap y ffuf'
                     echo '2. Web avanzada: siete puertos y búsqueda de archivos sensibles'
                     echo '0. Cancelar'
-                    IFS= read -r sub || return 0
+                    ui_read_line sub; rc=$?
+                    (( rc == 130 )) && { ui_reset_interrupt; continue; }
+                    (( rc == 0 )) || return 0
                     case "$sub" in
                         0) continue ;;
                         2)

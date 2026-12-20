@@ -8,7 +8,12 @@
 # Modelo de Ollama que usará el asistente.
 # Debe estar descargado:  ollama pull <modelo>
 # Recomendado: ./ai_assistant.py modelo
-modelo: qwen2.5:3b
+modelo: qwen2.5-coder:0.5b
+
+# Modelo de embeddings para la búsqueda híbrida (opcional; requiere Ollama).
+# paraphrase-multilingual (~563 MB) o all-minilm (~46 MB) en modo ligero.
+modelo_embeddings: paraphrase-multilingual
+usar_embeddings: true
 
 # Endpoint de Ollama. Por seguridad debe ser local (loopback).
 endpoint: http://127.0.0.1:11434
@@ -19,7 +24,7 @@ permitir_endpoint_remoto: false
 # Límites de contexto y recuperación documental.
 contexto_max_tokens: 2048
 turnos_literales: 4
-top_k: 4
+top_k: 3
 
 # false = el índice excluye credenciales y las redacta siempre.
 incluir_credenciales: false

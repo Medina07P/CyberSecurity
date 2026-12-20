@@ -22,7 +22,8 @@ import os
 import stat
 from pathlib import Path
 
-from . import config, hardware
+from . import config, hardware, memory
+from .redact import redact
 
 TITULO = "Asistente del framework"
 OPCIONES = (
@@ -67,6 +68,42 @@ def _model_status(assistant):
         "Descárgalo con:  %s" % rec.pull_command,
     ]
     return False, modelo, "✗", faltan
+
+
+_FALTAN_SIN_VECTORES = (
+    "El modelo de embeddings está disponible, pero el índice de fichas no "
+    "tiene vectores; se usa BM25 hasta reconstruirlo.",
+    "Ejecuta «./ai_assistant.py reindexar» o vuelve a abrir el asistente para "
+    "vectorizar las fichas.",
+)
+
+
+def _embedding_status(assistant):
+    """(estado, modelo, marca, lineas_de_lo_que_falta) de los embeddings.
+
+    Usa el ``mode`` del índice de fichas y, si está en BM25, sondea en vivo el
+    cliente de embeddings: si el modelo se descargó a mitad de sesión, avisa
+    del estado 3 (``sin_vectores``) para que se ejecute ``reindexar`` o se
+    reabra el asistente.
+    """
+    idx = getattr(assistant, "ficha_index", None)
+    mode = getattr(idx, "mode", None)
+    modelo = getattr(assistant, "embedding_model", None) or "no configurado"
+    if mode == "listo":
+        return "listo", modelo, "✔", []
+    if mode == "sin_vectores":
+        return "sin_vectores", modelo, "⚠", list(_FALTAN_SIN_VECTORES)
+    disponible = False
+    embed_client = getattr(assistant, "embed_client", None)
+    if embed_client is not None:
+        try:
+            disponible = bool(embed_client.is_up() and embed_client.has_model())
+        except Exception:
+            disponible = False
+    if disponible:
+        return "sin_vectores", modelo, "⚠", list(_FALTAN_SIN_VECTORES)
+    return "no_disponible", modelo, "✗", [
+        "Embeddings no disponibles; uso BM25 sobre las fichas."]
 
 
 def _writer(stdout):
@@ -154,28 +191,81 @@ def _forget_saved_summary(assistant) -> bool:
     return existia
 
 
+def _memory_slug(assistant):
+    return assistant.slug or "sin_objetivo"
+
+
+def _save_memory(assistant) -> None:
+    data = getattr(assistant, "data_dir", None)
+    if not data:
+        return
+    memory.save(data, _memory_slug(assistant),
+                assistant.conversation.recent_turns(),
+                assistant.conversation.summary)
+
+
+def _saved_memory_path(assistant):
+    data = getattr(assistant, "data_dir", None)
+    if not data:
+        return None
+    return memory.path_for(data, _memory_slug(assistant))
+
+
+def _forget_memory(assistant) -> bool:
+    """Borra la memoria automática del objetivo actual. Devuelve si borró algo."""
+    data = getattr(assistant, "data_dir", None)
+    if not data:
+        assistant.memoria_recuperada = False
+        return False
+    borrado = memory.clear(data, _memory_slug(assistant))
+    assistant.memoria_recuperada = False
+    return bool(borrado)
+
+
+def _remember(assistant) -> None:
+    """Guarda la memoria tras una respuesta; nunca interrumpe el menú."""
+    try:
+        _save_memory(assistant)
+    except Exception:
+        pass
+
+
 def _nueva(assistant, stdin, stdout):
-    # Si ya hay un resumen guardado, la persona debe saber que responder que
-    # no también lo borra — sin esto, "N" (la respuesta por defecto, también
-    # la que da un EOF) descarta en silencio algo que se guardó a propósito
-    # en una sesión anterior.
-    hay_guardado = (_saved_summary_path(assistant) or Path(os.devnull)).is_file()
-    aviso = (" (s/N; N borra también el resumen guardado anterior) "
-            if hay_guardado else " (s/N) ")
+    # Si ya hay un resumen o memoria guardados, la persona debe saber que
+    # responder que no también los borra — sin esto, "N" (la respuesta por
+    # defecto, también la que da un EOF) descarta en silencio algo que se
+    # guardó a propósito en una sesión anterior.
+    hay_resumen = (_saved_summary_path(assistant)
+                   or Path(os.devnull)).is_file()
+    mem_path = _saved_memory_path(assistant)
+    hay_memoria = bool(mem_path and mem_path.is_file())
+    if hay_resumen and hay_memoria:
+        aviso = " (s/N; N borra también la memoria y el resumen guardados) "
+    elif hay_memoria:
+        aviso = " (s/N; N borra también la memoria guardada) "
+    elif hay_resumen:
+        aviso = " (s/N; N borra también el resumen guardado anterior) "
+    else:
+        aviso = " (s/N) "
     stdout.write("¿Guardar un resumen antes de empezar de nuevo?" + aviso)
     stdout.flush()
     resp = stdin.readline()
     if resp and resp.strip().lower() in ("s", "si", "sí"):
         _save_summary(assistant, stdout)
+        # El resumen guardado sustituye a la memoria automática anterior.
+        _forget_memory(assistant)
     else:
         assistant.conversation.reset(save_summary=False)
         if _forget_saved_summary(assistant):
             stdout.write("Resumen guardado anterior borrado.\n")
+        if _forget_memory(assistant):
+            stdout.write("Memoria guardada anterior borrada.\n")
         stdout.write("Empezamos una conversación nueva.\n")
     # Una conversación nueva invalida cualquier aviso de "resumen recuperado"
     # pendiente, se haya guardado, descartado o no hubiera nada que borrar:
     # lo que se mostró como recuperado ya no es la conversación actual.
     assistant.resumen_recuperado = False
+    assistant.memoria_recuperada = False
     client = assistant.client
     if client is not None:
         try:
@@ -266,26 +356,42 @@ def _chat_libre(assistant, stdin, stdout):
             stdout.write(CANCELADA + "\n")
             continue
         _print_answer(stdout, ans)
+        _remember(assistant)
 
 
 def _answer_free(assistant, stdout, pregunta):
-    return assistant.ask(pregunta, stream_to=_writer(stdout))
+    conv = assistant.conversation
+    antes = conv.recent_turns()
+    ans = assistant.ask(pregunta, stream_to=_writer(stdout))
+    # Las respuestas deterministas (sin modelo) no pasan por el historial del
+    # núcleo; se guarda el turno aquí para que la memoria persistente también
+    # recoja la conversación cuando no hay modelo.
+    if conv.recent_turns() == antes and len(antes) < conv.literal_turns:
+        conv.add("user", redact(pregunta))
+        conv.add("assistant", redact(ans.text))
+    return ans
 
 
 def _run_option(assistant, stdin, stdout, eleccion):
     if eleccion == "1":
-        return _print_answer(stdout, assistant.understand_results(
-            stream_to=_writer(stdout)))
+        ans = assistant.understand_results(stream_to=_writer(stdout))
+        _print_answer(stdout, ans)
+        _remember(assistant)
+        return ans
     if eleccion == "2":
-        return _print_answer(stdout, assistant.explain_report(
-            stream_to=_writer(stdout)))
+        ans = assistant.explain_report(stream_to=_writer(stdout))
+        _print_answer(stdout, ans)
+        _remember(assistant)
+        return ans
     if eleccion == "3":
         stdout.write("¿Resumen ejecutivo o técnico? (ejecutivo/técnico) ")
         stdout.flush()
         tipo = (stdin.readline() or "").strip().lower()
         kind = "tecnico" if tipo.startswith("t") else "ejecutivo"
-        return _print_answer(stdout, assistant.draft_report(
-            kind, stream_to=_writer(stdout)))
+        ans = assistant.draft_report(kind, stream_to=_writer(stdout))
+        _print_answer(stdout, ans)
+        _remember(assistant)
+        return ans
     if eleccion == "4":
         stdout.write("Escribe tu pregunta: ")
         stdout.flush()
@@ -293,15 +399,20 @@ def _run_option(assistant, stdin, stdout, eleccion):
         if not pregunta:
             stdout.write("No he recibido ninguna pregunta.\n")
             return None
-        return _print_answer(stdout, _answer_free(assistant, stdout, pregunta))
+        ans = _answer_free(assistant, stdout, pregunta)
+        _print_answer(stdout, ans)
+        _remember(assistant)
+        return ans
     return None
 
 
 def _header(stdout, assistant, status):
     disponible, modelo, marca, faltan = status
+    _, modelo_emb, marca_emb, faltan_emb = _embedding_status(assistant)
     ctx = assistant.conversation.usage_percent()
     stdout.write("\n%s      modelo: %s %s   contexto: %d %%\n"
                  % (TITULO, modelo, marca, ctx))
+    stdout.write("embeddings: %s %s\n" % (modelo_emb, marca_emb))
     objetivo = assistant.target or "(sin objetivo; fíjalo con la tecla T)"
     stdout.write("Objetivo de la sesión: %s\n" % objetivo)
     if assistant.conversation.needs_warning():
@@ -310,6 +421,8 @@ def _header(stdout, assistant, status):
     if not disponible:
         for linea in faltan:
             stdout.write("  " + linea + "\n")
+    for linea in faltan_emb:
+        stdout.write("  " + linea + "\n")
     stdout.write("\n")
     for linea in OPCIONES:
         stdout.write(linea + "\n")
@@ -327,15 +440,24 @@ def run(stdin, stdout, assistant_factory):
     """
     assistant = assistant_factory()
     aviso_resumen_mostrado = False
+    aviso_memoria_mostrado = False
     while True:
         try:
             status = _model_status(assistant)
-            if (not aviso_resumen_mostrado and status[0]
-                    and getattr(assistant, "resumen_recuperado", False)):
-                stdout.write(
-                    "He recuperado el resumen de tu conversación anterior "
-                    "sobre «%s».\n" % assistant.target)
-                aviso_resumen_mostrado = True
+            if status[0]:
+                etiqueta = assistant.target or "sin objetivo"
+                memoria = getattr(assistant, "memoria_recuperada", False)
+                if not aviso_memoria_mostrado and memoria:
+                    stdout.write(
+                        "He recuperado la conversación anterior sobre «%s».\n"
+                        % etiqueta)
+                    aviso_memoria_mostrado = True
+                if (not aviso_resumen_mostrado and not memoria
+                        and getattr(assistant, "resumen_recuperado", False)):
+                    stdout.write(
+                        "He recuperado el resumen de tu conversación anterior "
+                        "sobre «%s».\n" % assistant.target)
+                    aviso_resumen_mostrado = True
             _header(stdout, assistant, status)
             try:
                 linea = stdin.readline()
@@ -359,7 +481,9 @@ def run(stdin, stdout, assistant_factory):
             elif texto in ("1", "2", "3", "4"):
                 _run_option(assistant, stdin, stdout, texto)
             else:
-                _print_answer(stdout, _answer_free(assistant, stdout, texto))
+                ans = _answer_free(assistant, stdout, texto)
+                _print_answer(stdout, ans)
+                _remember(assistant)
         except KeyboardInterrupt:
             stdout.write(CANCELADA + "\n")
             stdout.flush()

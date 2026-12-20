@@ -194,6 +194,17 @@ class IndexTests(unittest.TestCase):
         self.assertEqual(idx.chunks[0].line_start, 1)
         self.assertEqual(aindex.CHUNK_LINES, 40)
 
+    def test_fichas_dir_not_in_legacy_fingerprint(self):
+        with tempfile.TemporaryDirectory() as d:
+            fw = Path(d) / "CyberSecurity-Framework"
+            fw.mkdir()
+            (fw / "README.md").write_text("# x\n")
+            antes = aindex.fingerprint(fw)
+            ficha = fw / "00_Config" / "lib" / "ai" / "fichas" / "modulos" / "03.md"
+            ficha.parent.mkdir(parents=True)
+            ficha.write_text("# y\n")
+            self.assertEqual(aindex.fingerprint(fw), antes)
+
     def test_tie_break_deterministic(self):
         idx = aindex.Index.build([doc("b.txt", "ssh", "resultado", "a"), doc("a.txt", "ssh", "resultado", "a")])
         self.assertEqual([c.path for c in idx.search("ssh", target="a")], ["a.txt", "b.txt"])

@@ -42,10 +42,12 @@ _REAL_FW = _SCRIPT_DIR.parents[1]                       # CyberSecurity-Framewor
 sys.path.insert(0, str(_REAL_FW / "00_Config" / "lib"))
 
 try:
-    from ai import config, hardware, menu, sources          # noqa: E402
+    from ai import config, fichas, ficha_index, hardware, memory, menu, sources  # noqa: E402
     from ai import index as index_mod                        # noqa: E402
     from ai.assistant import Assistant, load_saved_summary     # noqa: E402
-    from ai.context import Conversation                        # noqa: E402
+    from ai.context import (Conversation,                      # noqa: E402
+                            con_aviso_procedencia)
+    from ai.ficha_index import FichaIndex                      # noqa: E402
     from ai.index import Index                                  # noqa: E402
     from ai.ollama_client import OllamaClient, OllamaError      # noqa: E402
 except ImportError as _e:
@@ -57,7 +59,7 @@ except ImportError as _e:
 
 USAGE = ("Uso del asistente -> ./ai_assistant.py [subcomando]\n"
          "Subcomandos: analizar | explicar-informe | borrador [ejecutivo|tecnico] "
-         "| modelo | reindexar | estado\n"
+         "| modelo | reindexar | estado | fichas\n"
          "Sin subcomando abre el menú guiado.")
 
 
@@ -118,6 +120,15 @@ def build_client(cfg):
         return None
 
 
+def build_embed_client(cfg):
+    """Cliente para el modelo de embeddings, o None si el endpoint no vale."""
+    try:
+        return OllamaClient(cfg["endpoint"], cfg["modelo_embeddings"],
+                            allow_remote=cfg["permitir_endpoint_remoto"])
+    except OllamaError:
+        return None
+
+
 def get_index(fw: Path, cfg: dict, data: Path, note=None) -> Index:
     # `data` se excluye del índice: puede caer dentro del árbol del framework
     # (por defecto 09_Automation/ai/data) y, si se indexara, se invalidaría solo.
@@ -135,13 +146,40 @@ def get_index(fw: Path, cfg: dict, data: Path, note=None) -> Index:
     return idx
 
 
-def make_assistant(fw, cfg, idx, target, client):
+def get_ficha_index(fw: Path, cfg: dict, data: Path, note=None) -> FichaIndex:
+    usar = bool(cfg["usar_embeddings"])
+    embed_client = build_embed_client(cfg) if usar else None
+    idx = ficha_index.load_or_build(
+        fw, data / "fichas_index.json", embed_client=embed_client,
+        usar_embeddings=usar, note=note)
+    if idx.mode == "sin_vectores" and note:
+        note("El modelo de embeddings está disponible, pero el índice de "
+             "fichas no tiene vectores; ejecuta «./ai_assistant.py reindexar» "
+             "o vuelve a abrir el asistente.\n")
+    return idx
+
+
+def make_assistant(fw, cfg, index_loader, ficha_index_obj, target, client):
     conv = Conversation(max_tokens=cfg["contexto_max_tokens"],
                         literal_turns=cfg["turnos_literales"])
-    asis = Assistant(fw, client, idx, conv, target, top_k=cfg["top_k"])
+    usar = bool(cfg["usar_embeddings"])
+    asis = Assistant(
+        fw, client, None, conv, target, top_k=cfg["top_k"],
+        ficha_index=ficha_index_obj,
+        embed_client=build_embed_client(cfg) if usar else None,
+        index_loader=index_loader)
     asis.data_dir = str(data_dir())
-    if target:
-        resumen = load_saved_summary(asis.data_dir, sources.slug(target))
+    asis.embedding_model = cfg["modelo_embeddings"]
+    asis.memoria_recuperada = False
+    asis.resumen_recuperado = False
+    slug = sources.slug(target) if target else "sin_objetivo"
+    mem = memory.load(asis.data_dir, slug)
+    if mem:
+        conv.restore(mem["turnos"],
+                     con_aviso_procedencia(mem["resumen"]))
+        asis.memoria_recuperada = True
+    else:
+        resumen = load_saved_summary(asis.data_dir, slug)
         if resumen:
             conv.summary = resumen
             asis.resumen_recuperado = True
@@ -167,7 +205,7 @@ def _emit(answer, stdout=sys.stdout, stderr=sys.stderr):
 # --- subcomandos ------------------------------------------------------------
 
 def cmd_menu(fw, cfg, data):
-    idx = get_index(fw, cfg, data, note=sys.stdout.write)
+    ficha_idx = get_ficha_index(fw, cfg, data, note=sys.stderr.write)
     target = read_target(fw)
     # El cliente se pasa siempre (salvo que construirlo falle, p. ej. endpoint
     # remoto rechazado): la disponibilidad real (is_up/has_model) se sondea en
@@ -175,17 +213,20 @@ def cmd_menu(fw, cfg, data):
     # asistente, para detectar que el usuario arrancó Ollama a mitad de
     # sesión. El núcleo ya cae al respaldo determinista si una llamada falla.
     client = build_client(cfg)
+    # El índice documental legado no se construye al abrir: solo si una
+    # pregunta cae en la búsqueda legada.
+    index_loader = lambda: get_index(fw, cfg, data, note=sys.stderr.write)
 
     def factory():
-        return make_assistant(fw, cfg, idx, target, client)
+        return make_assistant(fw, cfg, index_loader, ficha_idx, target, client)
 
     return menu.run(sys.stdin, sys.stdout, factory)
 
 
 def _deterministic_assistant(fw, cfg, data):
     """Asistente sin modelo: ruta determinista, nunca toca la red."""
-    idx = get_index(fw, cfg, data, note=sys.stderr.write)
-    return make_assistant(fw, cfg, idx, read_target(fw), None)
+    index_loader = lambda: get_index(fw, cfg, data, note=sys.stderr.write)
+    return make_assistant(fw, cfg, index_loader, None, read_target(fw), None)
 
 
 def cmd_analizar(fw, cfg, data):
@@ -209,10 +250,16 @@ def cmd_borrador(fw, cfg, data, kind):
 
 def cmd_modelo(cfg):
     rec = recommendation()
+    rec_emb = hardware.recommend_embeddings()
     print("Modelo recomendado para esta máquina: %s (%s)" % (rec.model, rec.size_label))
     print("Motivo: %s" % rec.reason)
-    print("Modelo configurado ahora mismo: %s" % cfg["modelo"])
     print("Para descargar el recomendado:  %s" % rec.pull_command)
+    print("Modelo de embeddings recomendado: %s (%s)" % (
+        rec_emb.model, rec_emb.size_label))
+    print("Motivo: %s" % rec_emb.reason)
+    print("Para descargar el de embeddings:  %s" % rec_emb.pull_command)
+    print("Modelo configurado ahora mismo: %s" % cfg["modelo"])
+    print("Modelo de embeddings configurado: %s" % cfg["modelo_embeddings"])
     print("Puedes fijar otro modelo editando %s" % config.default_path())
     return 0
 
@@ -225,20 +272,53 @@ def cmd_reindexar(fw, cfg, data):
     idx = Index.build(docs, fingerprint=fp)
     idx.save(path)
     print("Índice reconstruido: %d fragmentos en %s" % (len(idx.chunks), path))
+    usar = bool(cfg["usar_embeddings"])
+    embed_client = build_embed_client(cfg) if usar else None
+    fidx = FichaIndex.build(fw, embed_client=embed_client,
+                            note=sys.stderr.write)
+    fidx_path = data / "fichas_index.json"
+    fidx.save(fidx_path)
+    model_available = False
+    if embed_client is not None:
+        try:
+            model_available = bool(embed_client.is_up() and embed_client.has_model())
+        except Exception:
+            model_available = False
+    estado = fidx.status(model_available)
+    print("Índice de fichas: %d fichas en %s (estado: %s)" % (
+        len(fidx.cards), fidx_path, estado))
     return 0
 
 
+def _estado_embeddings(cfg, client):
+    """(disponible, texto) del modelo de embeddings."""
+    modelo = cfg["modelo_embeddings"]
+    if not cfg["usar_embeddings"]:
+        return False, "desactivado en la configuración (se usa BM25 sobre las fichas)"
+    if client is None:
+        return False, ("%s (endpoint no local o no configurado; no se usarán "
+                       "embeddings)" % modelo)
+    if not client.is_up():
+        return False, ("%s (Ollama no está en marcha; arráncalo con «ollama "
+                       "serve»)" % modelo)
+    if not client.has_model():
+        return False, ("el modelo %s no está instalado (ollama pull %s)" % (
+            modelo, modelo))
+    return True, "modelo %s disponible" % modelo
+
+
 def cmd_estado(fw, cfg, data):
+    import datetime
     target = read_target(fw)
     print("Objetivo de la sesión: %s" % (target or "(sin objetivo)"))
     print("Directorio de datos: %s" % data)
     idx_path = data / "index.json"
     if idx_path.is_file():
-        import datetime
         edad = datetime.datetime.fromtimestamp(idx_path.stat().st_mtime)
-        print("Índice: %s (actualizado %s)" % (idx_path, edad.strftime("%Y-%m-%d %H:%M")))
+        print("Índice legado: %s (actualizado %s)" % (
+            idx_path, edad.strftime("%Y-%m-%d %H:%M")))
     else:
-        print("Índice: aún no construido (se creará al primer uso).")
+        print("Índice legado: aún no construido (se creará al primer uso).")
     client = build_client(cfg)
     if client is None:
         estado = "endpoint no local o no configurado (no se usará modelo)"
@@ -250,6 +330,52 @@ def cmd_estado(fw, cfg, data):
     else:
         estado = "modelo %s disponible" % cfg["modelo"]
     print("Estado del modelo: %s" % estado)
+
+    embed_client = (build_embed_client(cfg)
+                    if cfg["usar_embeddings"] else None)
+    model_available, estado_emb = _estado_embeddings(cfg, embed_client)
+    print("Modelo de embeddings: %s" % estado_emb)
+
+    fidx_path = data / "fichas_index.json"
+    if fidx_path.is_file():
+        # Solo lectura: `estado` no debe reescribir un índice válido ni
+        # embeber fichas durante una consulta de estado. Si el fichero está
+        # corrupto se reconstruye en modo BM25 (sin modelo) para no dejar el
+        # asistente bloqueado con un índice roto.
+        fidx = FichaIndex.load(fidx_path)
+        reconstruido = False
+        if fidx is None:
+            fidx = ficha_index.load_or_build(
+                fw, fidx_path, embed_client=None, usar_embeddings=False)
+            reconstruido = True
+        estado_fichas = fidx.status(model_available)
+        vectores = len(fidx.vectors) if fidx.vectors else 0
+        modelo_fichas = fidx.model or "(ninguno)"
+        try:
+            fecha = datetime.datetime.fromtimestamp(
+                fidx_path.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+        except OSError:
+            fecha = "(sin fecha)"
+        detalle = ""
+        if reconstruido:
+            detalle = (" (índice corrupto reconstruido sin vectores; ejecuta "
+                       "«./ai_assistant.py reindexar» para regenerarlo completo)")
+        elif fidx.stale(fw):
+            detalle = (" (índice desactualizado; ejecuta "
+                       "«./ai_assistant.py reindexar»)")
+        print("Índice de fichas: %d fichas, %d vectores, modelo %s, "
+              "actualizado %s (estado: %s)%s" % (
+                  len(fidx.cards), vectores, modelo_fichas, fecha,
+                  estado_fichas, detalle))
+    else:
+        print("Índice de fichas: aún no construido (se creará al abrir el "
+              "menú o con reindexar).")
+    return 0
+
+
+def cmd_fichas(fw, cfg, data):
+    n = fichas.write_all(fw, fw.parent)
+    print("Fichas generadas: %d en %s" % (n, fichas.fichas_dir(fw)))
     return 0
 
 
@@ -260,6 +386,7 @@ DISPATCH = {
         fw, cfg, data, rest[0] if rest else "ejecutivo"),
     "reindexar": lambda fw, cfg, data, rest: cmd_reindexar(fw, cfg, data),
     "estado": lambda fw, cfg, data, rest: cmd_estado(fw, cfg, data),
+    "fichas": lambda fw, cfg, data, rest: cmd_fichas(fw, cfg, data),
 }
 
 

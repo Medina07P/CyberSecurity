@@ -499,7 +499,7 @@ Este proyecto está bajo la licencia MIT.
 ```
 MIT License
 
-Copyright (c) 2026 CyberSecurity Framework
+Copyright (c) 2026 Jarol Medina
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -518,9 +518,8 @@ copies or substantial portions of the Software.
 
 Para consultas, sugerencias o reportes:
 
-- **Email**: security@framework.local
-- **GitHub**: CyberSecurity-Framework
-- **Twitter**: @CyberSecFramework
+- **Email**: jarolmedina41@gmail.com
+- **GitHub**: [Medina07P/CyberSecurity](https://github.com/Medina07P/CyberSecurity)
 
 ---
 

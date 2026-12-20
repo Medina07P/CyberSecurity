@@ -212,6 +212,35 @@ class ClientTests(unittest.TestCase):
         self.assertNotIn("secreto", cm.exception.user_message)
         self.assertEqual(hits, [])
 
+    def test_embed_returns_one_vector_per_input(self):
+        s = self.serve()
+        c = OllamaClient(s.url, "fake:1b")
+        vecs = c.embed(["hola", "mundo"])
+        self.assertEqual(len(vecs), 2)
+        self.assertEqual(len(vecs[0]), 4)
+        self.assertTrue(all(isinstance(x, float) for x in vecs[0]))
+
+    def test_embed_accepts_a_single_string(self):
+        s = self.serve()
+        vecs = OllamaClient(s.url, "fake:1b").embed("hola")
+        self.assertEqual(len(vecs), 1)
+        self.assertEqual(len(vecs[0]), 4)
+
+    def test_embed_missing_model_is_a_clear_error(self):
+        s = self.serve(mode="no_model")
+        with self.assertRaises(OllamaError) as cm:
+            OllamaClient(s.url, "fake:embed").embed(["x"])
+        self.assertIn("ollama pull fake:embed", cm.exception.user_message)
+
+    def test_embed_malformed_response_is_an_ollama_error(self):
+        s = self.serve(extra_env={"FAKE_OLLAMA_EMBED_MODE": "bad"})
+        with self.assertRaises(OllamaError):
+            OllamaClient(s.url, "fake:1b").embed(["x"])
+
+    def test_embed_remote_endpoint_rejected_without_flag(self):
+        with self.assertRaises(OllamaError):
+            OllamaClient("http://192.0.2.1:11434", "m").embed(["x"])
+
 
 if __name__ == "__main__":
     unittest.main()

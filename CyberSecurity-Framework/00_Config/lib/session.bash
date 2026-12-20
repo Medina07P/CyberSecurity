@@ -15,9 +15,12 @@ SESSION_SCOPE_FILE="${SESSION_SCOPE_FILE:-$SESSION_CONFIG_DIR/scope.yaml}"
 # ─── Validación ────────────────────────────────────────────
 
 # validate_target <valor> → 0 si es un IPv4 o un nombre de dominio aceptable.
-# Rechaza espacios, rutas y cualquier metacaracter de shell.
+# Rechaza espacios, rutas, metacaracteres de shell, números sueltos,
+# IPv4 mal formado (octetos >255, ceros a la izquierda, más de 4 componentes)
+# y etiquetas de dominio inválidas (vacías, con guiones en los extremos,
+# más de 63 caracteres o con caracteres no permitidos).
 validate_target() {
-    local t="$1" o
+    local t="$1"
     [[ -z "$t" ]] && return 1
     [[ ${#t} -gt 253 ]] && return 1
 
@@ -25,15 +28,28 @@ validate_target() {
         *[!A-Za-z0-9.:_-]*) return 1 ;;
     esac
 
-    if [[ "$t" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]]; then
-        for o in "${BASH_REMATCH[@]:1:4}"; do
-            [[ "$o" =~ ^[0-9]+$ ]] || return 1
-            (( 10#$o >= 0 && 10#$o <= 255 )) || return 1
-        done
-        return 0
+    # Si solo hay dígitos y puntos, únicamente vale IPv4 estricta.
+    if [[ "$t" =~ ^[0-9.]+$ ]]; then
+        local re_ipv4='^(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}$'
+        [[ "$t" =~ $re_ipv4 ]]
+        return $?
     fi
 
-    [[ "$t" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]]
+    # Dominio: separa por «.»; cada etiqueta no puede estar vacía.
+    local re_label='^[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?$'
+    local -a labels=()
+    local rest="$t" label
+    while [[ "$rest" == *.* ]]; do
+        labels+=("${rest%%.*}")
+        rest="${rest#*.}"
+    done
+    labels+=("$rest")
+
+    for label in "${labels[@]}"; do
+        [[ -n "$label" ]] || return 1
+        [[ "$label" =~ $re_label ]] || return 1
+    done
+    return 0
 }
 
 # ─── Sesión ────────────────────────────────────────────────

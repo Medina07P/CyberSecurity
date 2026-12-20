@@ -5,6 +5,13 @@ from dataclasses import dataclass
 
 # Nombres de modelos del catálogo de Ollama (verificados contra mi conocimiento,
 # no contra la red): se fijan aquí para poder cambiarlos en un solo sitio.
+MODEL_SMALL = "qwen2.5-coder:0.5b"
+MODEL_ALT = "llama3.2:1b"
+MODEL_EMBEDDINGS = "paraphrase-multilingual"
+MODEL_EMBEDDINGS_LIGHT = "all-minilm"
+
+# Constantes heredadas de la tabla por tramos de memoria; ya no se recomiendan,
+# se conservan solo por compatibilidad con scripts y pruebas existentes.
 MODEL_1B = "llama3.2:1b"
 MODEL_3B = "qwen2.5:3b"
 MODEL_7B = "qwen2.5:7b"
@@ -87,26 +94,26 @@ def _rec(model: str, label: str, reason: str) -> Recommendation:
 
 
 def recommend_model(mem_gib: float, gpu: bool, amd_gpu: bool = False) -> Recommendation:
-    """Tabla aproximada: <3 GiB ~1B; 3-7 ~3B; 7-14 ~7B Q4; >14 14B.
+    """Recomienda siempre el generador pequeño: las fichas aportan el contexto.
 
-    Con GPU (NVIDIA o AMD) se garantiza al menos el modelo de 3B (la VRAM no
-    se mide). Con GPU AMD se añade el aviso de que ROCm no soporta todos los
-    chips (ver AMD_GFX_NOTE) — la recomendación de tamaño no cambia por eso,
-    solo se explica por qué podría no notarse en velocidad.
+    La memoria y la GPU ya no cambian el modelo recomendado; con GPU AMD se
+    añade el aviso de que ROCm no soporta todos los chips (ver AMD_GFX_NOTE).
     """
     mem = f"{mem_gib:.1f} GiB libres"
-    con_gpu = gpu or amd_gpu
-    aviso_amd = (" " + AMD_GFX_NOTE) if amd_gpu else ""
-    if mem_gib > 14:
-        return _rec(MODEL_14B, "~14B", f"{mem}: caben modelos grandes.{aviso_amd}")
-    if mem_gib >= 7:
-        return _rec(MODEL_7B, "~7B",
-                   f"{mem}: un modelo de 7B cuantizado cabe con holgura.{aviso_amd}")
-    if mem_gib >= 3 or con_gpu:
-        why = f"{mem}: modelo de ~3B, equilibrio entre calidad y velocidad."
-        if con_gpu and mem_gib < 3:
-            marca = "GPU AMD" if amd_gpu else "GPU NVIDIA"
-            why = f"{mem} y {marca} detectada: se propone al menos ~3B."
-        return _rec(MODEL_3B, "~3B", why + aviso_amd)
-    return _rec(MODEL_1B, "~1B",
-               f"{mem}: poca memoria, modelo pequeño (respuestas más simples).{aviso_amd}")
+    why = f"{mem}: el generador pequeño basta porque las fichas aportan el contexto."
+    if amd_gpu:
+        why += " GPU AMD detectada. " + AMD_GFX_NOTE
+    elif gpu:
+        why += " GPU NVIDIA detectada."
+    return _rec(MODEL_SMALL, "~0.5B", why)
+
+
+def recommend_embeddings(light: bool = False) -> Recommendation:
+    """Modelo de embeddings recomendado; `light` elige el de menor consumo."""
+    if light:
+        return _rec(MODEL_EMBEDDINGS_LIGHT, "~46 MB",
+                    "Modelo de embeddings ligero (384 dimensiones); suficiente si "
+                    "buscas el mínimo consumo.")
+    return _rec(MODEL_EMBEDDINGS, "~563 MB",
+                "Modelo de embeddings multilingüe (768 dimensiones); entiende "
+                "mejor las preguntas en español.")

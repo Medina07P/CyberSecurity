@@ -1,6 +1,14 @@
 #!/bin/bash
 # UI de mantenimiento de 07. Solo lo carga el gestor; no opera la radio.
 
+WIRELESS_MENU_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+
+# La capa de entrada (ui_ask/ui_read_line/…) vive en prompt.bash; en el gestor
+# siempre está cargada. Si esta biblioteca se carga sola, cargarla sin ruido.
+if ! declare -F ui_ask >/dev/null 2>&1 && [[ -f "$WIRELESS_MENU_DIR/prompt.bash" ]]; then
+    source "$WIRELESS_MENU_DIR/prompt.bash"
+fi
+
 wireless_check_tools() {
     local tool
     echo '━━━ COMPROBACIÓN LOCAL — sin ejecutar herramientas ━━━'
@@ -24,7 +32,7 @@ wireless_maintenance_guide() {
 }
 
 wireless_menu() {
-    local choice
+    local choice rc
     while :; do
         clear_screen
         echo '━━━ 07 · WIRELESS — MANTENIMIENTO ━━━'
@@ -34,7 +42,9 @@ wireless_menu() {
         echo ' 11. Lista original de scripts (diez entradas conservadas)'
         echo '  0. Volver al menú principal'
         printf '\nSelecciona [0, 1, 2, 11]: '
-        IFS= read -r choice || return 0
+        ui_read_line choice; rc=$?
+        (( rc == 130 )) && { ui_reset_interrupt; return 0; }
+        (( rc == 0 )) || return 0
         case "$choice" in
             0) return 0 ;;
             1) wireless_check_tools; pause ;;

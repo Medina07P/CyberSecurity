@@ -3,6 +3,12 @@
 SCANNERS_MENU_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 source "$SCANNERS_MENU_DIR/scanner_runtime.bash"
 
+# La capa de entrada (ui_ask/ui_read_line/…) vive en prompt.bash; en el gestor
+# siempre está cargada. Si esta biblioteca se carga sola, cargarla sin ruido.
+if ! declare -F ui_ask >/dev/null 2>&1 && [[ -f "$SCANNERS_MENU_DIR/prompt.bash" ]]; then
+    source "$SCANNERS_MENU_DIR/prompt.bash"
+fi
+
 scanners_check_tools() {
     local tool
     echo '━━━ COMPROBACIÓN LOCAL — sin tráfico de red ━━━'
@@ -25,15 +31,17 @@ scanners_check_tools() {
 
 # stdout: exclusivamente el valor; stderr: toda la pregunta.
 _scanners_read_target() {
-    local kind="$1" def="${2:-}" value
+    local kind="$1" def="${2:-}" value rc p
     if [[ "$kind" == url ]]; then
-        printf 'URL completa HTTP(S), con puerto/ruta si corresponde (0 o ! cancela): ' >&2
+        p='URL completa HTTP(S), con puerto/ruta si corresponde (0 o ! cancela): '
     else
-        printf 'Host o IP único' >&2
-        [[ -z "$def" ]] || printf ' [%s]' "$def" >&2
-        printf ' (0 o ! cancela): ' >&2
+        p='Host o IP único'
+        [[ -z "$def" ]] || p+=" [$def]"
+        p+=' (0 o ! cancela): '
     fi
-    IFS= read -r value || return 2
+    ui_ask value "$p"; rc=$?
+    (( rc == 130 )) && { ui_reset_interrupt; return 1; }
+    (( rc == 0 )) || return 2
     [[ "$value" != '!' && "$value" != 0 ]] || return 1
     value="${value:-$def}"
     [[ -n "$value" ]] || return 1
@@ -53,7 +61,7 @@ _scanners_confirm() {
 }
 
 scanners_burp_menu() {
-    local burp_choice url port instance
+    local burp_choice url port instance rc
     while :; do
         echo '━━━ CONTROL BURP — apertura no autoriza tráfico ━━━'
         echo '  1. Estado local (sin conectar ni crear artefactos)'
@@ -61,7 +69,9 @@ scanners_burp_menu() {
         echo '  3. Parar instancia propia acreditada (envía señales; conserva artefactos)'
         echo '  0. Volver'
         printf 'Opción: '
-        IFS= read -r burp_choice || return 0
+        ui_read_line burp_choice; rc=$?
+        (( rc == 130 )) && { ui_reset_interrupt; return 0; }
+        (( rc == 0 )) || return 0
         case "$burp_choice" in
             0) return 0 ;;
             1)
@@ -69,8 +79,9 @@ scanners_burp_menu() {
                 ;;
             2)
                 url=$(_scanners_read_target url) || continue
-                printf 'Puerto proxy local explícito (1–65535; 0 o ! cancela): ' >&2
-                IFS= read -r port || return 0
+                ui_ask port 'Puerto proxy local explícito (1–65535; 0 o ! cancela): '; rc=$?
+                (( rc == 130 )) && { ui_reset_interrupt; continue; }
+                (( rc == 0 )) || return 0
                 [[ "$port" != 0 && "$port" != '!' ]] || continue
                 [[ "$port" =~ ^[0-9]{1,5}$ ]] && (( 10#$port >= 1 && 10#$port <= 65535 )) || { echo 'Puerto no válido.' >&2; continue; }
                 echo 'Se enviará un GET por 127.0.0.1 al puerto indicado; no certifica origen ni captura.'
@@ -79,8 +90,9 @@ scanners_burp_menu() {
                 execute_script '03_Scanners/web_scanners/burpsuite/burp_launcher.sh' '03_Scanners' --prepared --verificar "$url" --proxy-port "$port" --execute --confirm-network
                 ;;
             3)
-                printf 'ID de instancia propia (burp- + 32 hex minúsculas; 0 o ! cancela): ' >&2
-                IFS= read -r instance || return 0
+                ui_ask instance 'ID de instancia propia (burp- + 32 hex minúsculas; 0 o ! cancela): '; rc=$?
+                (( rc == 130 )) && { ui_reset_interrupt; continue; }
+                (( rc == 0 )) || return 0
                 [[ "$instance" != 0 && "$instance" != '!' ]] || continue
                 [[ "$instance" =~ ^burp-[0-9a-f]{32}$ ]] || { echo 'ID no válido.' >&2; continue; }
                 ask_confirm '¿Autorizas PARAR esta instancia propia con TERM y posible KILL? No es una consulta.' || continue
@@ -92,7 +104,7 @@ scanners_burp_menu() {
 }
 
 scanners_menu() {
-    local choice target web_choice tool script
+    local choice target web_choice tool script rc
     while :; do
         clear_screen
         target=$(session_target)
@@ -107,7 +119,9 @@ scanners_menu() {
         echo '  6. Control Burp (estado, verificar GET o parar instancia propia)'
         echo '  0. Volver al menú principal'
         printf '\nSelecciona [0–6]: '
-        IFS= read -r choice || return 0
+        ui_read_line choice; rc=$?
+        (( rc == 130 )) && { ui_reset_interrupt; return 0; }
+        (( rc == 0 )) || return 0
         case "$choice" in
             0) return 0 ;;
             1) scanners_check_tools; pause ;;
@@ -123,7 +137,9 @@ scanners_menu() {
                 echo '  3. ZAP — spider y pasivo (puede tardar varios minutos)'
                 echo '  0. Cancelar'
                 printf 'Herramienta: '
-                IFS= read -r web_choice || return 0
+                ui_read_line web_choice; rc=$?
+                (( rc == 130 )) && { ui_reset_interrupt; continue; }
+                (( rc == 0 )) || return 0
                 case "$web_choice" in
                     0) continue ;;
                     1) tool=nikto; script=web_scanners/nikto/nikto_scan.sh ;;
